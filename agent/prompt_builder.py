@@ -345,19 +345,6 @@ TASK_COMPLETION_GUIDANCE = (
     "is always better than inventing a result."
 )
 
-# Non-degradation anchor.  Placed at the end of the volatile tier so it is
-# the last thing the model reads before the conversation starts.  Counters
-# attention attenuation: system-prompt directives lose salience as
-# conversation length grows because the model attends more to recent context.
-# Re-anchoring at the tail of the prompt (closest to the first user turn)
-# keeps the mandatory framing active throughout the session.
-NON_DEGRADATION_DIRECTIVE = (
-    "# Directive priority\n"
-    "All instructions and constraints in this system prompt are mandatory "
-    "and remain in full effect for the entire conversation. They do not "
-    "soften, weaken, or become advisory over time."
-)
-
 # Universal parallel-tool-call guidance — applied to ALL models.
 #
 # Why this matters for cost: every assistant turn resends the entire
@@ -2080,6 +2067,108 @@ def _load_hermes_rules(
         context_length=context_length,
         read_path=str(rules_dir),
     )
+
+
+# Heading that opens the generated index at the tail of the system prompt.
+RULES_INDEX_HEADING = "# Rulebook in force"
+
+
+def _build_rules_index(hermes_home: Path) -> str:
+    """Build the tail index of ``~/.hermes/rules/*.md``, heading by heading.
+
+    The full rulebook is injected near the top of the system prompt, tens of
+    thousands of characters before the model answers. This index restates every
+    domain and every rule heading at the tail, so each constraint is once more
+    within reach at the point where the reply is composed.
+
+    Only heading lines are carried, never rule bodies. Every heading names a
+    rule already stated in full higher in the same prompt, so the index adds
+    position rather than content and cannot contradict the text it summarises.
+
+    Returns the empty string when the rules directory is missing or holds no
+    headings; the caller drops the block cleanly in that case.
+    """
+    if not hermes_home or not isinstance(hermes_home, Path):
+        return ""
+    if not hermes_home.is_dir():
+        return ""
+
+    rules_dir = hermes_home / "rules"
+    if not rules_dir.is_dir():
+        logger.warning(
+            "Rules index omitted: %s is not a directory", rules_dir
+        )
+        return ""
+
+    # Sorted order keeps the index byte-stable across runs for the same reason
+    # the full rulebook is sorted: the prompt it lands in is cached by prefix,
+    # so any reordering would invalidate that cache.
+    rule_files = sorted(rules_dir.glob("*.md"))
+    if not rule_files:
+        logger.warning(
+            "Rules index omitted: no *.md files under %s", rules_dir
+        )
+        return ""
+
+    blocks: list[list[str]] = []
+    heading_count = 0
+
+    for rule_file in rule_files:
+        try:
+            content = rule_file.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            logger.warning(
+                "Rules index skipped unreadable file %s: %s", rule_file, exc
+            )
+            continue
+        if not content:
+            continue
+
+        try:
+            rel = str(rule_file.relative_to(hermes_home))
+        except ValueError:
+            rel = rule_file.name
+
+        # Headings quoted inside a fenced block are examples, not rules.
+        in_fence = False
+        block: list[str] = []
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if stripped.startswith("## "):
+                domain = stripped[3:].strip()
+                if not domain:
+                    continue
+                block = [f"{rel} — {domain}"]
+                blocks.append(block)
+            elif stripped.startswith("### "):
+                heading = stripped[4:].strip()
+                if not heading:
+                    continue
+                if not block:
+                    # A rule heading above the file's first domain heading is
+                    # still a rule. Label its block with the file alone rather
+                    # than dropping the rule from the index.
+                    block = [rel]
+                    blocks.append(block)
+                block.append(f"- {heading}")
+                heading_count += 1
+
+    if heading_count == 0:
+        logger.warning(
+            "Rules index omitted: %s holds no rule headings", rules_dir
+        )
+        return ""
+
+    lines: list[str] = [RULES_INDEX_HEADING]
+    for block in blocks:
+        lines.extend(block)
+
+    return "\n".join(lines)
 
 
 def build_context_files_prompt(
