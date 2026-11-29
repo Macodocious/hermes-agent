@@ -34,7 +34,6 @@ from agent.prompt_builder import (
     HERMES_AGENT_HELP_GUIDANCE,
     KANBAN_GUIDANCE,
     MEMORY_GUIDANCE,
-    NON_DEGRADATION_DIRECTIVE,
     OPENAI_MODEL_EXECUTION_GUIDANCE,
     PARALLEL_TOOL_CALL_GUIDANCE,
     PLATFORM_HINTS,
@@ -207,11 +206,13 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # opt back in via load_rules=True without loading project context
     # files.  The getattr fallback keeps agents constructed without the
     # attribute (tests, minimal callers) on the historical behavior.
+    rules_injected = False
     if getattr(agent, "load_rules", not agent.skip_context_files):
         try:
             _rules_content = _r._load_hermes_rules(_r.get_hermes_home(), _ctx_len)
             if _rules_content and not _rules_content.startswith("[BLOCKED:"):
                 stable_parts.append(_rules_content)
+                rules_injected = True
         except Exception:
             pass
 
@@ -569,12 +570,22 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         timestamp_line += f"\nProvider: {agent.provider}"
     volatile_parts.append(timestamp_line)
 
-    # Non-degradation anchor: counters attention attenuation.
-    # System-prompt directives lose salience as conversation length grows
-    # because the model attends more to recent context.  Re-anchoring at
-    # the tail of the volatile tier (closest to the first user turn) keeps
-    # the mandatory framing active throughout the session.
-    volatile_parts.append(NON_DEGRADATION_DIRECTIVE)
+    # Rulebook index: the rulebook itself sits in the stable tier, tens of
+    # thousands of characters above the point where the reply is composed.
+    # Restating every rule heading here re-anchors each constraint at the tail
+    # without duplicating a single rule body.  Gated on the rulebook having been
+    # injected, so a skipped or blocked rulebook never leaves an index behind
+    # pointing at text the model did not receive.
+    if rules_injected:
+        try:
+            _rules_index = _r._build_rules_index(_r.get_hermes_home())
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Rules index omitted: builder raised %s", exc
+            )
+            _rules_index = ""
+        if _rules_index:
+            volatile_parts.append(_rules_index)
 
     return {
         "stable":   "\n\n".join(p.strip() for p in stable_parts   if p and p.strip()),

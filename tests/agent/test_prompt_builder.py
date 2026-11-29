@@ -19,6 +19,7 @@ from agent.prompt_builder import (
     build_nous_subscription_prompt,
     build_context_files_prompt,
     _load_hermes_rules,
+    _build_rules_index,
     CONTEXT_FILE_MAX_CHARS,
     _dynamic_context_file_max_chars,
     _get_context_file_max_chars,
@@ -1005,6 +1006,97 @@ class TestBuildContextFilesPrompt:
         result = _load_hermes_rules(get_hermes_home(), context_length=None)
         assert "Real content." in result
         assert "blank.md" not in result
+
+    # --- rulebook index at the tail ---
+
+    def _write_rule(self, tmp_path, filename, text):
+        rules_dir = tmp_path / "rules"
+        rules_dir.mkdir(exist_ok=True)
+        (rules_dir / filename).write_text(text, encoding="utf-8")
+        return rules_dir
+
+    def test_rules_index_opens_with_heading_then_each_rule_on_its_own_line(
+        self, tmp_path
+    ):
+        """The block is a pure index: the heading, then a line per domain and a
+        hyphenated line per rule, with no blank line between them."""
+        self._write_rule(
+            tmp_path,
+            "01-first.md",
+            "# Top Level\n\n## Alpha\n\n### Rule One\n\nbody one\n\n"
+            "### Rule Two\n\nbody two\n",
+        )
+        lines = _build_rules_index(tmp_path).splitlines()
+        assert lines[0] == "# Rulebook in force"
+        assert lines[1] == "rules/01-first.md — Alpha"
+        assert lines[2] == "- Rule One"
+        assert lines[3] == "- Rule Two"
+        assert len(lines) == 4
+
+    def test_rules_index_carries_no_rule_bodies(self, tmp_path):
+        self._write_rule(
+            tmp_path, "01-first.md", "## Alpha\n\n### Rule One\n\nbody one\n"
+        )
+        result = _build_rules_index(tmp_path)
+        assert "- Rule One" in result
+        assert "body one" not in result
+
+    def test_rules_index_keeps_sorted_file_order(self, tmp_path):
+        self._write_rule(tmp_path, "b-second.md", "## Beta\n\n### Second Rule\n")
+        self._write_rule(tmp_path, "a-first.md", "## Alpha\n\n### First Rule\n")
+        result = _build_rules_index(tmp_path)
+        assert result.index("a-first.md") < result.index("b-second.md")
+
+    def test_rules_index_gives_each_domain_of_one_file_its_own_line(self, tmp_path):
+        """A file carrying two domains yields two domain lines, so neither
+        domain's rules are attributed to the other."""
+        self._write_rule(
+            tmp_path,
+            "08-both.md",
+            "## Alpha\n\n### First Rule\n\n## Beta\n\n### Second Rule\n",
+        )
+        lines = _build_rules_index(tmp_path).splitlines()
+        assert "rules/08-both.md — Alpha" in lines
+        assert "rules/08-both.md — Beta" in lines
+        assert lines.index("- Second Rule") > lines.index("rules/08-both.md — Beta")
+
+    def test_rules_index_ignores_headings_inside_fenced_blocks(self, tmp_path):
+        """A heading quoted in a fenced example is not a rule."""
+        self._write_rule(
+            tmp_path,
+            "01-first.md",
+            "## Alpha\n\n### Rule One\n\n```\n### Not A Rule\n```\n",
+        )
+        result = _build_rules_index(tmp_path)
+        assert "- Rule One" in result
+        assert "Not A Rule" not in result
+
+    def test_rules_index_names_a_domain_that_has_no_rules(self, tmp_path):
+        """A file whose rules are prose rather than ### headings still gets its
+        domain line, so the domain is not silently missing from the index."""
+        self._write_rule(tmp_path, "01-first.md", "## Alpha\n\n### Rule One\n")
+        self._write_rule(tmp_path, "02-prose.md", "## Beta\n\nProse only.\n")
+        lines = _build_rules_index(tmp_path).splitlines()
+        assert "rules/02-prose.md — Beta" in lines
+        assert lines[-1] == "rules/02-prose.md — Beta"
+
+    def test_rules_index_is_empty_when_no_file_holds_a_rule(self, tmp_path):
+        """Domain lines alone are not an index of rules: with no rule headings
+        anywhere the block is dropped instead of shipped as a bare contents
+        page that asserts nothing."""
+        self._write_rule(tmp_path, "01-prose.md", "## Alpha\n\nProse only.\n")
+        assert _build_rules_index(tmp_path) == ""
+
+    def test_rules_index_is_empty_and_warns_when_directory_missing(
+        self, tmp_path, caplog
+    ):
+        with caplog.at_level(logging.WARNING):
+            assert _build_rules_index(tmp_path) == ""
+        assert str(tmp_path / "rules") in caplog.text
+
+    def test_rules_index_is_byte_stable_across_calls(self, tmp_path):
+        self._write_rule(tmp_path, "01-first.md", "## Alpha\n\n### Rule One\n")
+        assert _build_rules_index(tmp_path) == _build_rules_index(tmp_path)
 
 
 # =========================================================================

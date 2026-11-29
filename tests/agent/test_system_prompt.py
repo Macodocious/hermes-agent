@@ -148,6 +148,50 @@ class TestRulesLoadingGate:
         assert "Always verify." in self._rules_prompt(agent)
 
 
+class TestRulebookIndexAtTail:
+    """The rulebook index closes the volatile tier, and exists only when the
+    rulebook itself reached the prompt."""
+
+    INDEX = "# Rulebook in force\nrules/01-test.md — Test\n- Always verify"
+
+    def _volatile(
+        self,
+        agent,
+        rules="## rules/01-test.md\n\nAlways verify.",
+        index=INDEX,
+    ):
+        with (
+            patch("run_agent.load_soul_md", return_value=""),
+            patch("run_agent.build_nous_subscription_prompt", return_value=""),
+            patch("run_agent.build_environment_hints", return_value=""),
+            patch("run_agent.build_context_files_prompt", return_value=""),
+            patch("run_agent._load_hermes_rules", return_value=rules),
+            patch("run_agent._build_rules_index", return_value=index),
+        ):
+            return build_system_prompt_parts(agent)["volatile"]
+
+    def test_index_closes_the_prompt(self):
+        volatile = self._volatile(_make_agent())
+        assert volatile.rstrip().endswith("- Always verify")
+
+    def test_directive_priority_no_longer_appears(self):
+        assert "Directive priority" not in self._volatile(_make_agent())
+
+    def test_index_absent_when_rules_disabled(self):
+        volatile = self._volatile(_make_agent(load_rules=False))
+        assert "# Rulebook in force" not in volatile
+
+    def test_index_absent_when_rulebook_blocked(self):
+        volatile = self._volatile(
+            _make_agent(), rules="[BLOCKED: rules/*.md — injection detected]"
+        )
+        assert "# Rulebook in force" not in volatile
+
+    def test_empty_index_appends_nothing(self):
+        volatile = self._volatile(_make_agent(), index="")
+        assert "# Rulebook in force" not in volatile
+
+
 class TestTelegramRichMessagesHint:
     """Verify that TELEGRAM_RICH_MESSAGES_HINT is conditionally included."""
 
