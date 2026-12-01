@@ -481,6 +481,14 @@ class TodoStore:
             self._items = [item]
             return self._items[0].copy()
 
+    def _seeded_row_id(self) -> str:
+        if not self._seeded:
+            return ""
+        open_rows = [item for item in self._items if item["status"] in _OPEN_STATUSES]
+        if len(open_rows) != 1:
+            return ""
+        return str(open_rows[0].get("id", ""))
+
     def write(self, todos: List[Dict[str, Any]], merge: bool = False) -> List[Dict[str, str]]:
         """
         Write todos. Returns the full current list after writing.
@@ -496,10 +504,8 @@ class TodoStore:
     def _write_locked(self, todos: List[Dict[str, Any]], merge: bool) -> List[Dict[str, str]]:
         """``write`` under the store lock: mutate, derive, commit."""
         before = self._snapshot()
-        # Any model write means the plan is now model-owned: the seeded
-        # placeholder (if any) is no longer the only item, so the rename
-        # nudge stops rendering.
-        self._seeded = False
+        seeded_id = self._seeded_row_id()
+        applied = False
         if not merge:
             # Replace mode: new list entirely. User-sourced active items are
             # append-only (P4): a replace may mark them (complete/cancel) but
@@ -507,6 +513,10 @@ class TodoStore:
             # the new list is re-appended at the tail.
             incoming = [self._validate(t) for t in self._dedupe_by_id(todos)]
             incoming = self._one_row_per_task(incoming)
+            if seeded_id and incoming:
+                incoming[0]["id"] = seeded_id
+                seeded_id = ""
+                applied = True
             incoming_ids = {item["id"] for item in incoming}
             for item in self._items:
                 if (
@@ -529,9 +539,14 @@ class TodoStore:
                         # A label that names no row must not become a new row:
                         # the caller meant an existing task and got it wrong.
                         continue
-                    item_id = reference  # a new row's own id
+                    if seeded_id:
+                        item_id = seeded_id
+                        seeded_id = ""
+                    else:
+                        item_id = reference  # a new row's own id
 
                 if item_id in existing:
+                    applied = True
                     # Update only the fields the LLM actually provided
                     if "content" in t and t["content"]:
                         existing[item_id]["content"] = self._cap_content(str(t["content"]).strip())
@@ -573,6 +588,7 @@ class TodoStore:
                     validated["id"] = self._next_item_id()
                     existing[validated["id"]] = validated
                     self._items.append(validated)
+                    applied = True
             # Rebuild _items preserving order for existing items
             seen = set()
             rebuilt = []
@@ -600,6 +616,8 @@ class TodoStore:
             self._work_count = 0
         if not merge:
             self._renumber_items(self._items)
+        if applied:
+            self._seeded = False
         self._commit(before)
         return self.read()
 
@@ -757,6 +775,15 @@ class TodoStore:
             copy["id"] = self.resolve_item_id(label)
             resolved.append(copy)
         return resolved
+
+    def unmatched_label(self, todos: List[Any]) -> str:
+        for entry in todos:
+            if not isinstance(entry, dict):
+                continue
+            label = str(entry.get("label") or "").strip()
+            if label and not self.resolve_item_id(label):
+                return label
+        return ""
 
     def _enforce_invariants(self, started_id: Optional[str] = None) -> None:
         """Enforce the single-current-task invariant.
@@ -1820,6 +1847,9 @@ def todo_tool(
             return tool_error(
                 f"todos must be a list, got {type(todos).__name__}"
             )
+        unmatched = store.unmatched_label(todos)
+        if unmatched:
+            return tool_error(f"no task with id or label {unmatched}")
         # A write may name an existing row by the label the block renders;
         # resolve it onto the id before anything inspects the payload.
         todos = store.apply_labels(todos)
