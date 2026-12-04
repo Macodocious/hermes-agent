@@ -20,7 +20,9 @@ from hermes_cli.plugins_cmd import (
     _resolve_git_url,
     _resolve_subdir_within,
     _sanitize_plugin_name,
+    _save_enabled_set,
 )
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 
 # ── _sanitize_plugin_name ─────────────────────────────────────────────────
@@ -928,3 +930,26 @@ class TestSubdirInstallE2E:
         identifier = f"file://{repo_root}#does-not-exist"
         with pytest.raises(PluginOperationError, match="does not exist"):
             pc._install_plugin_core(identifier, force=False)
+
+
+# ── _save_enabled_set ─────────────────────────────────────────────────────
+
+
+class TestSaveEnabledSetOrder:
+    """A save keeps the configured order and appends new names at the end."""
+
+    def test_preserves_configured_order(self, tmp_path):
+        configured = ["write-plan", "approval-gate", "code-review", "hermes-expansion"]
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"plugins": {"enabled": configured}}), encoding="utf-8"
+        )
+
+        token = set_hermes_home_override(tmp_path)
+        try:
+            _save_enabled_set({*configured, "librarian"})
+        finally:
+            reset_hermes_home_override(token)
+
+        written = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert written["plugins"]["enabled"] == [*configured, "librarian"]
