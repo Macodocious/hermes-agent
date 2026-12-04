@@ -766,7 +766,15 @@ def _save_enabled_set(enabled: set) -> None:
     config = load_config()
     if "plugins" not in config:
         config["plugins"] = {}
-    config["plugins"]["enabled"] = sorted(enabled)
+    configured = config["plugins"].get("enabled")
+    ordered: list[str] = []
+    for name in configured if isinstance(configured, list) else []:
+        if isinstance(name, str) and name in enabled and name not in ordered:
+            ordered.append(name)
+    for name in sorted(enabled):
+        if name not in ordered:
+            ordered.append(name)
+    config["plugins"]["enabled"] = ordered
     save_config(config)
 
 
