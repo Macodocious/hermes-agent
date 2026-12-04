@@ -186,10 +186,10 @@ class TestRenameNudge:
         # items (e.g. corrupted persisted state) must not render the nudge.
         store = TodoStore()
         store.seed_from_user_message("Build the thing")
-        store.write(
-            [{"id": "2", "content": "Second", "status": "pending"}],
-            merge=True,
-        )
+        # The first write takes the seeded row's place and a second row arrives
+        # after it, so the store holds two rows before the flag is forced.
+        store.write([{"content": "Renamed", "status": "pending"}], merge=True)
+        store.write([{"content": "Second", "status": "pending"}], merge=True)
         store._seeded = True  # simulate the defensive state directly
         block = store.format_for_turn() or ""
         assert "Rename the seeded task" not in block

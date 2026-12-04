@@ -250,3 +250,120 @@ class TestSpecRefValidation:
             {"id": "1", "content": "Build", "status": "pending", "spec": 123},
         ])
         assert "spec" not in store.read()[0]
+
+
+class TestSeededRowKeepsItsIdentity:
+    """The first write after the seed renames the seeded row, not a copy.
+
+    The per-turn block asks the model to rename the seeded row on its first
+    write. A rename changes the words, so matching the row by content put one
+    request in the list twice (session 20261129_171432_fe68ffc0).
+    """
+
+    @staticmethod
+    def _seeded(text="Why is the build failing?"):
+        store = TodoStore()
+        store.seed_from_user_message(text)
+        return store
+
+    def test_reworded_merge_write_renames_the_seed(self):
+        store = self._seeded()
+        payload = json.loads(todo_tool(
+            todos=[{"content": "Explain the build failure", "status": "pending"}],
+            merge=True,
+            store=store,
+        ))
+        assert [row["content"] for row in store.read()] == ["Explain the build failure"]
+        assert payload["summary"]["rows"] == 1
+
+    def test_replace_write_keeps_one_row(self):
+        store = self._seeded()
+        todo_tool(
+            todos=[{"content": "Explain the build failure", "status": "pending"}],
+            store=store,
+        )
+        assert [row["content"] for row in store.read()] == ["Explain the build failure"]
+
+    def test_several_rows_adopt_the_first(self):
+        store = self._seeded()
+        todo_tool(
+            todos=[
+                {"content": "Explain the build failure", "status": "pending"},
+                {"content": "Then fix it", "status": "pending"},
+            ],
+            merge=True,
+            store=store,
+        )
+        assert [row["content"] for row in store.read()] == [
+            "Explain the build failure",
+            "Then fix it",
+        ]
+
+    def test_a_later_write_adds_a_new_row(self):
+        store = self._seeded()
+        todo_tool(
+            todos=[{"content": "Explain the build failure", "status": "pending"}],
+            merge=True,
+            store=store,
+        )
+        todo_tool(
+            todos=[{"content": "Then fix it", "status": "pending"}],
+            merge=True,
+            store=store,
+        )
+        assert [row["content"] for row in store.read()] == [
+            "Explain the build failure",
+            "Then fix it",
+        ]
+
+    def test_a_write_that_lands_nothing_keeps_the_seed(self):
+        store = self._seeded()
+        todo_tool(todos=[], merge=True, store=store)
+        assert len(store.read()) == 1
+        assert "Rename the seeded task" in (store.format_for_turn() or "")
+
+
+class TestUnmatchedTaskNumberIsRefused:
+    """A write naming a task number no row holds is refused whole."""
+
+    @staticmethod
+    def _store():
+        store = TodoStore()
+        store.write([
+            {"id": "1", "content": "First", "status": "in_progress"},
+            {"id": "2", "content": "Second", "status": "pending"},
+        ])
+        return store
+
+    def test_a_missing_task_number_refuses_the_write(self):
+        store = self._store()
+        result = todo_tool(
+            todos=[{"label": "1/9", "content": "renamed"}],
+            merge=True,
+            store=store,
+        )
+        assert "no task with id or label 1/9" in result
+        assert [row["content"] for row in store.read()] == ["First", "Second"]
+
+    def test_a_matching_task_number_still_writes(self):
+        store = self._store()
+        todo_tool(todos=[{"label": "1/2", "content": "renamed"}], merge=True, store=store)
+        assert store.read()[0]["content"] == "renamed"
+
+    def test_one_bad_number_blocks_the_good_rows(self):
+        store = self._store()
+        result = todo_tool(
+            todos=[
+                {"label": "2/2", "content": "Second renamed"},
+                {"label": "2/9", "content": "nowhere"},
+            ],
+            merge=True,
+            store=store,
+        )
+        assert "no task with id or label 2/9" in result
+        assert [row["content"] for row in store.read()] == ["First", "Second"]
+
+    def test_a_row_without_a_label_is_still_new(self):
+        store = self._store()
+        todo_tool(todos=[{"content": "Third", "status": "pending"}], merge=True, store=store)
+        assert [row["content"] for row in store.read()] == ["First", "Second", "Third"]
