@@ -933,7 +933,7 @@ class TestPreToolCallDirective:
         )
         assert get_pre_tool_call_directive("terminal", {}) == (None, None)
 
-    def test_first_directive_wins_across_actions(self, monkeypatch):
+    def test_block_wins_across_actions(self, monkeypatch):
         from hermes_cli.plugins import get_pre_tool_call_directive
         monkeypatch.setattr(
             "hermes_cli.plugins.invoke_hook",
@@ -943,7 +943,7 @@ class TestPreToolCallDirective:
             ],
         )
         assert get_pre_tool_call_directive("terminal", {}) == (
-            "approve", "gate first")
+            "block", "block second")
 
     def test_shim_ignores_approve(self, monkeypatch):
         """Back-compat shim only reports block, never approve."""
