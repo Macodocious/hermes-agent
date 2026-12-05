@@ -2253,8 +2253,10 @@ def _get_pre_tool_call_directive_details(
     - ``rule_key`` is optional and only honored for ``approve`` directives. It
       lets plugins choose the allowlist grain for `[a]lways` approvals.
 
-    The first valid directive wins. Invalid or irrelevant hook return values
-    are silently ignored so existing observer-only hooks are unaffected.
+    A ``block`` wins over an ``approve`` whatever the hook order; among
+    ``approve`` directives the first valid one wins. Invalid or irrelevant hook
+    return values are silently ignored so existing observer-only hooks are
+    unaffected.
     """
     allowed = getattr(_thread_tool_whitelist, "allowed", None)
     if allowed is not None and tool_name not in allowed:
@@ -2277,6 +2279,7 @@ def _get_pre_tool_call_directive_details(
         reasoning=reasoning or "",
     )
 
+    approved: Optional[_PreToolCallDirective] = None
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -2285,17 +2288,19 @@ def _get_pre_tool_call_directive_details(
             continue
         message = result.get("message")
         message = message if isinstance(message, str) and message else None
-        # A block directive requires a message (it becomes the tool result);
-        # an approve directive can carry an optional reason.
-        if action == "block" and not message:
+        if action == "block":
+            if message:
+                return _PreToolCallDirective(action="block", message=message)
             continue
-        rule_key = result.get("rule_key") if action == "approve" else None
+        if approved is not None:
+            continue
+        rule_key = result.get("rule_key")
         rule_key = rule_key.strip() if isinstance(rule_key, str) else None
-        if not rule_key:
-            rule_key = None
-        return _PreToolCallDirective(action=action, message=message, rule_key=rule_key)
+        approved = _PreToolCallDirective(
+            action="approve", message=message, rule_key=rule_key or None,
+        )
 
-    return _PreToolCallDirective()
+    return approved if approved is not None else _PreToolCallDirective()
 
 
 def get_pre_tool_call_directive(
