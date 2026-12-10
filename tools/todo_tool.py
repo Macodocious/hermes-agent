@@ -544,6 +544,8 @@ class TodoStore:
                         seeded_id = ""
                     else:
                         item_id = reference  # a new row's own id
+                elif item_id == seeded_id:
+                    seeded_id = ""
 
                 if item_id in existing:
                     applied = True

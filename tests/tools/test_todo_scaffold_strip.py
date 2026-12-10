@@ -140,6 +140,28 @@ class TestSeedFromUserMessage:
         store.write([{"id": "1", "content": "Renamed task", "status": "in_progress"}])
         assert store._seeded is False
 
+    def test_named_seeded_row_is_not_reused_for_the_next_row(self):
+        """A batch that names the seeded row has already attached to it.
+
+        The unnamed-row fallback exists so a first write lands on the seeded
+        row. A batch that names that row by id has already attached, and
+        handing the next row the same id made it overwrite the first: a plan
+        seed carrying two tasks wrote a single row.
+        """
+        store = TodoStore()
+        store.seed_from_user_message("Build the thing")
+        store.write(
+            [
+                {"id": "1", "content": "Build the thing", "status": "pending", "spec": "/plans/a.md"},
+                {"id": "seed-1", "content": "Second task", "status": "pending", "spec": "/plans/b.md"},
+            ],
+            merge=True,
+        )
+
+        rows = store.read()
+        assert [row["content"] for row in rows] == ["Build the thing", "Second task"]
+        assert [row["spec"] for row in rows] == ["/plans/a.md", "/plans/b.md"]
+
     def test_seeded_flag_round_trips_through_json(self):
         store = TodoStore()
         store.seed_from_user_message("Build the thing")
