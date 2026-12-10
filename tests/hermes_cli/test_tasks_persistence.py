@@ -229,6 +229,50 @@ class TestMergeTodoStores:
         merged = _merge_todo_stores(memory, persisted)
         assert merged.read()[0]["status"] == "completed"
 
+    def test_seeded_references_survive_the_kept_memory_row(self, hermes_home):
+        """A plan seed writes the plan and spec references into the stored row
+        while the agent's copy predates them. The row the merge keeps must
+        carry those references, or the task in force has no specification."""
+        from hermes_cli.tasks import _merge_todo_stores
+        from tools.todo_tool import TodoStore
+
+        memory = TodoStore()
+        memory.write([{"id": "1", "content": "task", "status": "in_progress"}])
+        persisted = TodoStore()
+        persisted.write(
+            [
+                {
+                    "id": "1",
+                    "content": "task",
+                    "status": "in_progress",
+                    "plan": "/plans/p/plan.md",
+                    "spec": "/plans/p/task.md",
+                }
+            ]
+        )
+
+        merged = _merge_todo_stores(memory, persisted)
+        row = merged.read()[0]
+        assert row["status"] == "in_progress"
+        assert row["plan"] == "/plans/p/plan.md"
+        assert row["spec"] == "/plans/p/task.md"
+
+    def test_reference_the_row_already_carries_is_not_overwritten(self, hermes_home):
+        from hermes_cli.tasks import _merge_todo_stores
+        from tools.todo_tool import TodoStore
+
+        memory = TodoStore()
+        memory.write(
+            [{"id": "1", "content": "task", "status": "in_progress", "spec": "/plans/own.md"}]
+        )
+        persisted = TodoStore()
+        persisted.write(
+            [{"id": "1", "content": "task", "status": "in_progress", "spec": "/plans/stored.md"}]
+        )
+
+        merged = _merge_todo_stores(memory, persisted)
+        assert merged.read()[0]["spec"] == "/plans/own.md"
+
     def test_memory_only_items_kept(self, hermes_home):
         from hermes_cli.tasks import _merge_todo_stores
         from tools.todo_tool import TodoStore

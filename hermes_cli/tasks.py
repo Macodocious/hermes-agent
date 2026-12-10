@@ -113,6 +113,28 @@ _LIFECYCLE_RANK = {
     "cancelled": 3,
 }
 
+TASK_REFERENCE_FIELDS = ("plan", "spec")
+
+
+def _task_references_carried(row: dict, stored: dict) -> dict:
+    """Fill in the plan and specification references ``stored`` carries.
+
+    A plan seed writes its references into the stored list while the running
+    agent's copy still predates them, and the status rule keeps the in-memory
+    row, so without this the references are dropped and the task in force is
+    left with no specification to be judged against. Content and status stay
+    the in-memory row's own, and a reference the row already carries is never
+    overwritten.
+    """
+    carried = dict(row)
+    for field in TASK_REFERENCE_FIELDS:
+        if str(carried.get(field) or "").strip():
+            continue
+        value = stored.get(field)
+        if isinstance(value, str) and value.strip():
+            carried[field] = value.strip()
+    return carried
+
 
 def _merge_todo_stores(memory: Any, persisted: Any) -> Any:
     """Merge a persisted store into an in-memory store, advanced status wins.
@@ -143,6 +165,7 @@ def _merge_todo_stores(memory: Any, persisted: Any) -> Any:
             if _LIFECYCLE_RANK.get(per["status"], 0) > _LIFECYCLE_RANK.get(mem["status"], 0):
                 merged_items.append(per)
                 continue
+            mem = _task_references_carried(mem, per)
         merged_items.append(mem)
     # Rows the list does not hold at all are still restored: a store rebuilt
     # from history, or a row another writer added, must survive. A stored row
