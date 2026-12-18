@@ -96,6 +96,7 @@ from .whatsapp_identity import (
 )
 from utils import atomic_replace
 from agent.turn_context import extract_api_content_sidecar
+from hermes_constants import parse_reasoning_effort
 
 # Session keys/ids flow into filesystem paths downstream (e.g.
 # ``sessions_dir / f"{session_id}.json"`` in hermes_state, request-dump
@@ -683,6 +684,30 @@ def sanitize_model_override(override: Optional[Dict[str, Any]]) -> Optional[Dict
     return cleaned or None
 
 
+def sanitize_reasoning_effort(effort: Any) -> Optional[str]:
+    """Return the canonical reasoning effort string, or ``None`` when invalid or empty.
+
+    ``none`` (and its legacy false/disabled aliases) is a valid canonical value
+    distinct from an unset field; callers that need to clear the field handle
+    ``None``/empty input before calling this sanitizer.
+    """
+    if effort is False:
+        return "none"
+    if effort is None or effort is True:
+        return None
+    if not isinstance(effort, str):
+        return None
+    text = effort.strip().lower()
+    if not text:
+        return None
+    parsed = parse_reasoning_effort(text)
+    if parsed is None:
+        return None
+    if not parsed.get("enabled"):
+        return "none"
+    return parsed.get("effort")
+
+
 @dataclass
 class SessionEntry:
     """
@@ -762,6 +787,11 @@ class SessionEntry:
     # (see sanitize_model_override / SessionStore.set_model_override).
     model_override: Optional[Dict[str, str]] = None
 
+    # Session-scoped reasoning effort chosen when the session or thread was
+    # created.  Distinct from the in-memory /reasoning override so it survives
+    # a gateway restart; ``None`` means no session-level effort is stored.
+    reasoning_effort: Optional[str] = None
+
     def to_dict(self) -> Dict[str, Any]:
         result = {
             "session_key": self.session_key,
@@ -797,6 +827,8 @@ class SessionEntry:
             # Defence-in-depth: strip credentials even if a caller stored an
             # unsanitized dict directly on the entry.
             result["model_override"] = sanitize_model_override(self.model_override)
+        if self.reasoning_effort:
+            result["reasoning_effort"] = sanitize_reasoning_effort(self.reasoning_effort)
         if self.origin:
             result["origin"] = self.origin.to_dict()
         return result
@@ -868,6 +900,7 @@ class SessionEntry:
             auto_reset_reason=data.get("auto_reset_reason"),
             reset_had_activity=data.get("reset_had_activity", False),
             model_override=sanitize_model_override(data.get("model_override")),
+            reasoning_effort=sanitize_reasoning_effort(data.get("reasoning_effort")),
         )
 
 
@@ -1621,6 +1654,7 @@ class SessionStore:
                 # persisted /model override too so a later message doesn't
                 # rehydrate it after the in-memory override was popped.
                 entry.model_override = None
+                entry.reasoning_effort = None
             self._save()
         if self._db:
             setter = getattr(self._db, "set_expiry_finalized", None)
@@ -2190,6 +2224,43 @@ class SessionStore:
             if entry is None:
                 return None
             return dict(entry.model_override) if entry.model_override else None
+
+    def set_reasoning_effort(
+        self, session_key: str, effort: Optional[Any]
+    ) -> bool:
+        """Persist (or clear) the session-scoped reasoning effort.
+
+        ``None`` or an empty string clears the stored effort.  A valid effort
+        returns True after storing it; an invalid value returns False and
+        leaves the existing value unchanged.  Missing sessions return False.
+        """
+        with self._lock:
+            self._ensure_loaded_locked()
+            entry = self._entries.get(session_key)
+            if entry is None:
+                return False
+            if effort is None or (
+                isinstance(effort, str) and not effort.strip()
+            ):
+                cleaned = None
+            else:
+                cleaned = sanitize_reasoning_effort(effort)
+                if cleaned is None:
+                    return False
+            if entry.reasoning_effort == cleaned:
+                return True
+            entry.reasoning_effort = cleaned
+            self._save()
+            return True
+
+    def get_reasoning_effort(self, session_key: str) -> Optional[str]:
+        """Return the persisted session reasoning effort for *session_key*."""
+        with self._lock:
+            self._ensure_loaded_locked()
+            entry = self._entries.get(session_key)
+            if entry is None:
+                return None
+            return entry.reasoning_effort
 
     def suspend_session(self, session_key: str) -> bool:
         """Mark a session as suspended so it auto-resets on next access.

@@ -2960,6 +2960,7 @@ class GatewaySlashCommandsMixin:
             if persist_global:
                 return t("gateway.reasoning.reset_global_unsupported")
             self._set_session_reasoning_override(session_key, None)
+            self._clear_persisted_session_reasoning_effort(session_key)
             self._reasoning_config = self._load_reasoning_config()
             self._evict_cached_agent(session_key)
             return t("gateway.reasoning.reset_done")
@@ -2972,6 +2973,7 @@ class GatewaySlashCommandsMixin:
         if persist_global:
             if self._save_gateway_config_key("agent.reasoning_effort", value):
                 self._set_session_reasoning_override(session_key, None)
+                self._clear_persisted_session_reasoning_effort(session_key)
                 self._evict_cached_agent(session_key)
                 return t("gateway.reasoning.set_global", effort=value)
             self._set_session_reasoning_override(session_key, parsed)
@@ -3098,6 +3100,10 @@ class GatewaySlashCommandsMixin:
                 else t("gateway.reasoning.display_off")
             )
             has_session_override = session_key in (getattr(self, "_session_reasoning_overrides", {}) or {})
+            if not has_session_override:
+                has_session_override = (
+                    self._get_persisted_session_reasoning_effort(session_key) is not None
+                )
             scope = (
                 t("gateway.reasoning.scope_session")
                 if has_session_override

@@ -5537,7 +5537,67 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         overrides = getattr(self, "_session_reasoning_overrides", {}) or {}
         if resolved_session_key and resolved_session_key in overrides:
             return overrides[resolved_session_key]
+        if resolved_session_key:
+            persisted = self._get_persisted_session_reasoning_effort(resolved_session_key)
+            if persisted is not None:
+                return persisted
         return self._load_reasoning_config(model)
+
+    def _get_persisted_session_reasoning_effort(
+        self, session_key: Optional[str]
+    ) -> Optional[dict]:
+        """Return the persisted session reasoning config, if a valid one exists."""
+        if not session_key:
+            return None
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return None
+        getter = getattr(store, "get_reasoning_effort", None)
+        if not callable(getter):
+            return None
+        try:
+            effort = getter(session_key)
+        except Exception as e:
+            logger.warning(
+                "Failed to read persisted reasoning_effort for %s: %s",
+                session_key,
+                e,
+            )
+            return None
+        if not effort:
+            return None
+        from hermes_constants import parse_reasoning_effort
+
+        parsed = parse_reasoning_effort(effort)
+        if parsed is None:
+            logger.warning(
+                "Ignoring invalid persisted reasoning_effort %r for %s",
+                effort,
+                session_key,
+            )
+            return None
+        return parsed
+
+    def _clear_persisted_session_reasoning_effort(
+        self, session_key: Optional[str]
+    ) -> None:
+        """Clear the persisted session reasoning effort, logging any failure."""
+        if not session_key:
+            return
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return
+        setter = getattr(store, "set_reasoning_effort", None)
+        if not callable(setter):
+            return
+        try:
+            setter(session_key, None)
+        except Exception as e:
+            logger.warning(
+                "Failed to clear persisted reasoning_effort for %s: %s",
+                session_key,
+                e,
+            )
 
     def _set_session_reasoning_override(
         self,
