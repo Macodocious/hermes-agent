@@ -475,3 +475,113 @@ class TestLoadShowReasoningCoercion:
             tmp_path, monkeypatch,
             'display: {}\n',
         ) is False
+
+
+class _FakeEffortStore:
+    """Small fake session store recording reasoning-effort reads and writes."""
+
+    def __init__(self, efforts=None):
+        self.efforts = dict(efforts or {})
+        self.writes = []
+
+    def get_reasoning_effort(self, session_key):
+        return self.efforts.get(session_key)
+
+    def set_reasoning_effort(self, session_key, effort):
+        self.writes.append((session_key, effort))
+        if effort is None:
+            self.efforts.pop(session_key, None)
+        else:
+            self.efforts[session_key] = effort
+        return True
+
+
+@pytest.mark.asyncio
+async def test_reasoning_status_reports_persisted_effort_as_session_scope(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text(
+        "agent:\n  reasoning_effort: max\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+
+    runner = _make_runner()
+    event = _make_event("/reasoning")
+    session_key = runner._session_key_for_source(event.source)
+    runner.session_store = _FakeEffortStore({session_key: "high"})
+
+    result = await runner._handle_reasoning_command(event)
+
+    assert "**Effort:** `high`" in result
+    assert "**Scope:** session override" in result
+
+
+@pytest.mark.asyncio
+async def test_reasoning_reset_clears_persisted_effort(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text(
+        "agent:\n  reasoning_effort: max\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+
+    runner = _make_runner()
+    event = _make_event("/reasoning reset")
+    session_key = runner._session_key_for_source(event.source)
+    fake = _FakeEffortStore({session_key: "high"})
+    runner.session_store = fake
+    runner._session_reasoning_overrides[session_key] = {"enabled": True, "effort": "low"}
+
+    await runner._handle_reasoning_command(event)
+
+    assert session_key not in runner._session_reasoning_overrides
+    assert fake.efforts.get(session_key) is None
+    assert (session_key, None) in fake.writes
+    assert "reasoning_effort: max" in (hermes_home / "config.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_reasoning_global_set_clears_persisted_effort(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir()
+    config_path = hermes_home / "config.yaml"
+    config_path.write_text("agent:\n  reasoning_effort: max\n", encoding="utf-8")
+    monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+
+    runner = _make_runner()
+    event = _make_event("/reasoning low --global")
+    session_key = runner._session_key_for_source(event.source)
+    fake = _FakeEffortStore({session_key: "high"})
+    runner.session_store = fake
+
+    await runner._handle_reasoning_command(event)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert saved["agent"]["reasoning_effort"] == "low"
+    assert fake.efforts.get(session_key) is None
+    assert (session_key, None) in fake.writes
+
+
+@pytest.mark.asyncio
+async def test_reasoning_session_only_does_not_write_persisted_effort(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text(
+        "agent:\n  reasoning_effort: max\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+
+    runner = _make_runner()
+    event = _make_event("/reasoning low")
+    session_key = runner._session_key_for_source(event.source)
+    fake = _FakeEffortStore({session_key: "high"})
+    runner.session_store = fake
+
+    await runner._handle_reasoning_command(event)
+
+    assert fake.writes == []
+    assert fake.efforts.get(session_key) == "high"
+    assert runner._session_reasoning_overrides[session_key] == {
+        "enabled": True,
+        "effort": "low",
+    }
