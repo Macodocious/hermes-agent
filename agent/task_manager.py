@@ -131,54 +131,110 @@ LIFECYCLE_TOOL_REMINDER = (
 # The active-task counterpart: the empty case above can only speak when no row
 # is current, so a task that stayed current through a long stretch of work
 # never asked to be closed — its backlog cleared as one sweep instead of along
-# the work. This line names the current row and the tenure's call count on
-# every worked call, so the count climbs with the work and a task cannot
-# accumulate a pile unseen.
+# the work. This line reports how many of the current row's Implementation Map
+# locations have changed of the total, and it ships only when that text
+# changes for the row — a reading repeated on every call was wallpaper.
 #
 # It names the row by its label — its position in the sequence the user counts
-# — and never by the store id. This line ships on every tool result, so an id
-# here is the number the model quotes back at the user: it reported plan task 2
-# as "task 4" because the tracker's id said 4 while the plan said 2.
-TASK_PACING_TOOL_REMINDER = (
-    "[Task lifecycle] Task {label} \"{content}\" is current — {work_count} "
-    "tool calls under it. Close it with todo action=complete when its work is done."
+# — and never by the store id.
+TASK_MAP_TOOL_REMINDER = (
+    "[Task lifecycle] Task {label} \"{content}\" — {changed} of {total} "
+    "Implementation Map locations changed."
 )
 # A row outside every plan's sequence has no label and no task number; it is
 # named by what it says rather than given a number of its own.
-TASK_PACING_TOOL_REMINDER_UNLABELLED = (
-    "[Task lifecycle] \"{content}\" is current — {work_count} "
-    "tool calls under it. Close it with todo action=complete when its work is done."
+TASK_MAP_TOOL_REMINDER_UNLABELLED = (
+    "[Task lifecycle] \"{content}\" — {changed} of {total} "
+    "Implementation Map locations changed."
 )
-# A task content can be a paragraph; the line ships on every turn, so its
-# quoted portion is capped with an ellipsis instead.
+# Every mapped location has changed: the line becomes the completion sentence
+# naming the todo call that closes the row.
+TASK_MAP_COMPLETE_REMINDER = (
+    "[Task lifecycle] Task {label} \"{content}\" — all {total} Implementation Map "
+    "locations changed; its work is done. Close it with todo action=complete."
+)
+TASK_MAP_COMPLETE_REMINDER_UNLABELLED = (
+    "[Task lifecycle] \"{content}\" — all {total} Implementation Map locations "
+    "changed; its work is done. Close it with todo action=complete."
+)
+# A change that lands in a location another task's map names is named where it
+# happens, with the two todo calls: close the current row and begin the owner.
+TASK_MAP_CROSSING_REMINDER = (
+    "[Task lifecycle] That change is in a location task {owner_label} "
+    "\"{owner_content}\" names. Task {label} is current — close it with "
+    "todo action=complete, then begin {owner_label} with todo action=begin."
+)
+TASK_MAP_CROSSING_REMINDER_UNLABELLED = (
+    "[Task lifecycle] That change is in a location task {owner_label} "
+    "\"{owner_content}\" names. \"{content}\" is current — close it with "
+    "todo action=complete, then begin {owner_label} with todo action=begin."
+)
+# A task content can be a paragraph; the quoted portion is capped with an
+# ellipsis instead.
 PACING_CONTENT_MAX_CHARS = 60
 
 
-def _pacing_reminder(store: Any, item: Dict[str, Any], work_count: int) -> str:
-    """The pacing line for one active row: label, capped content, tenure count."""
+def _capped_content(item: Dict[str, Any]) -> str:
     content = str(item.get("content") or "")
     if len(content) > PACING_CONTENT_MAX_CHARS:
         content = content[:PACING_CONTENT_MAX_CHARS].rstrip() + "…"
+    return content
+
+
+def _map_reminder(store: Any, item: Dict[str, Any], changed: int, total: int) -> str:
+    """The map line for one active row: label, capped content, map count."""
     label = store.task_label(item.get("id", ""))
+    if changed >= total:
+        template = (
+            TASK_MAP_COMPLETE_REMINDER
+            if label
+            else TASK_MAP_COMPLETE_REMINDER_UNLABELLED
+        )
+    else:
+        template = (
+            TASK_MAP_TOOL_REMINDER if label else TASK_MAP_TOOL_REMINDER_UNLABELLED
+        )
+    return template.format(
+        label=label,
+        content=_capped_content(item),
+        changed=changed,
+        total=total,
+    )
+
+
+def _crossing_reminder(
+    store: Any, current: Dict[str, Any], crossing: Dict[str, str]
+) -> str:
+    """The line naming the task whose map owns a changed location."""
+    owner_id = str(crossing.get("owner_id") or "")
+    owner = next(
+        (item for item in store.read() if str(item.get("id", "")) == owner_id), None
+    )
+    if owner is None:
+        return ""
+    label = store.task_label(current.get("id", ""))
     template = (
-        TASK_PACING_TOOL_REMINDER if label else TASK_PACING_TOOL_REMINDER_UNLABELLED
+        TASK_MAP_CROSSING_REMINDER
+        if label
+        else TASK_MAP_CROSSING_REMINDER_UNLABELLED
     )
     return template.format(
         label=label,
-        content=content,
-        work_count=work_count,
+        content=_capped_content(current),
+        owner_label=store.task_label(owner_id) or owner_id,
+        owner_content=_capped_content(owner),
     )
 
 
 def tool_result_reminder(agent: Any, tool_name: str) -> str:
-    """One line for a tool result: the empty case, or pacing for the current task.
+    """One line for a tool result: the empty case, or the map line for the current task.
 
     Empty when the call is the lifecycle tool itself, when the lifecycle is
     off, or when the session has no task list. With no current task the line
-    nags to start one, once per turn. With a current task the line paces that
-    task on every worked call: the count is the tenure's non-todo calls, so it
-    climbs 1, 2, 3 … as the work piles up, and a task promoted mid-turn starts
-    its own count at 1.
+    nags to start one, once per turn. With a current task the line reports how
+    many of that task's Implementation Map locations have changed, ships only
+    when its text changes for the row, and names a change that belongs to
+    another task's map.
     """
     if tool_name == "todo":
         return ""
@@ -193,7 +249,17 @@ def tool_result_reminder(agent: Any, tool_name: str) -> str:
             return ""
         agent._lifecycle_reminder_issued = True
         return LIFECYCLE_TOOL_REMINDER
-    return _pacing_reminder(store, current, store.work_count())
+    crossing = store.take_crossing()
+    if crossing:
+        return _crossing_reminder(store, current, crossing)
+    progress = store.map_progress()
+    if progress is None:
+        return ""
+    changed, total = progress
+    line = _map_reminder(store, current, changed, total)
+    if not store.send_lifecycle_line(line):
+        return ""
+    return line
 
 
 # =============================================================================
@@ -561,6 +627,30 @@ def on_todo_write(agent: Any, args: Dict[str, Any]) -> None:
     _persist(agent)
 
 
+def _pullback_nudge(agent: Any, current: Dict[str, Any]) -> Optional[str]:
+    """The turn-end pull-back for a row left open after its work is done.
+
+    Returns None when the row's map is unreadable, not yet fully changed, or
+    when this tenure was already pulled back once.
+    """
+    store = getattr(agent, "_todo_store", None)
+    if store is None:
+        return None
+    crossing = store.current_crossing()
+    if crossing:
+        line = _crossing_reminder(store, current, crossing)
+        if line and store.claim_pullback():
+            return line
+        return None
+    progress = store.map_progress()
+    if progress is None:
+        return None
+    changed, total = progress
+    if changed < total or not store.claim_pullback():
+        return None
+    return _map_reminder(store, current, changed, total)
+
+
 def audit_turn_end(
     agent: Any,
     *,
@@ -620,8 +710,9 @@ def audit_turn_end(
     # here. Which tool a turn used says nothing about whether it advanced the
     # current task, and a registry lookup that returns None for an unimported
     # tool made genuine work count as none.
-    if _current_item(agent) is not None:
-        return None
+    current = _current_item(agent)
+    if current is not None:
+        return _pullback_nudge(agent, current)
     store = getattr(agent, "_todo_store", None)
     if store is None or not store.has_items():
         # No task list at all — the lifecycle is not in play this session.

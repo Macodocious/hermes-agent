@@ -79,13 +79,13 @@ class TestListWriteStart:
         assert "cannot write status 'in_progress'" in result
 
 
-class TestCloseDoesNotStart:
-    def test_completing_leaves_the_next_row_pending(self):
+class TestCloseStartsTheSuccessor:
+    def test_completing_makes_the_next_row_current(self):
         store = _store("one", "two")
         assert store.transition("begin", "1")["ok"]
         store.mark_work()
         assert store.transition("complete", "1")["ok"]
-        assert store.read()[1]["status"] == "pending"
+        assert store.read()[1]["status"] == "in_progress"
         store.drain_notices()
         assert _starts(store) == []
 

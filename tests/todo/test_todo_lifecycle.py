@@ -88,17 +88,17 @@ def test_complete_refused_while_an_earlier_task_is_open() -> None:
     assert store.read() == before
 
 
-def test_complete_leaves_the_immediate_successor_pending(store: TodoStore) -> None:
-    """Finishing the head opens nothing: the next task starts by begin."""
+def test_complete_promotes_the_immediate_successor(store: TodoStore) -> None:
+    """Finishing the head makes the next task current in the same transition."""
     store.transition("begin", "1")
     store.mark_work()
     assert store.transition("complete", "1")["ok"] is True
     statuses = {i["id"]: i["status"] for i in store.read()}
-    assert statuses == {"1": "completed", "2": "pending"}
+    assert statuses == {"1": "completed", "2": "in_progress"}
 
 
-def test_complete_leaves_a_paused_successor_paused() -> None:
-    """A paused row after the head stays paused; only resume returns it."""
+def test_complete_promotes_a_paused_successor() -> None:
+    """A paused row after the head becomes current rather than being stranded."""
     store = TodoStore()
     store.write(
         [
@@ -109,7 +109,7 @@ def test_complete_leaves_a_paused_successor_paused() -> None:
     store.mark_work()
     assert store.transition("complete", "1")["ok"] is True
     statuses = {i["id"]: i["status"] for i in store.read()}
-    assert statuses == {"1": "completed", "2": "paused"}
+    assert statuses == {"1": "completed", "2": "in_progress"}
 
 
 def test_complete_finalizes_the_task(store: TodoStore) -> None:
@@ -120,13 +120,13 @@ def test_complete_finalizes_the_task(store: TodoStore) -> None:
     assert store.read()[0]["status"] == "completed"
 
 
-def test_complete_leaves_the_next_task_pending(store: TodoStore) -> None:
-    """Completing a task opens no successor; the agent begins the next one."""
+def test_complete_promotes_the_next_task(store: TodoStore) -> None:
+    """Completing a task makes its successor current."""
     store.transition("begin", "1")
     store.mark_work()
     store.transition("complete", "1")
     statuses = {i["id"]: i["status"] for i in store.read()}
-    assert statuses == {"1": "completed", "2": "pending"}
+    assert statuses == {"1": "completed", "2": "in_progress"}
 
 
 def test_complete_with_no_pending_sibling_activates_nothing() -> None:

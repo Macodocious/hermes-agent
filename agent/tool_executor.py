@@ -375,21 +375,25 @@ def _containment_block(agent, function_name: str) -> Optional[str]:
         return None
 
 
-def _mark_work_under_current_task(agent, function_name: str) -> None:
+def _mark_work_under_current_task(agent, function_name: str, function_args=None) -> None:
     """Record that this call counts as work under the current task.
 
     Work is any call except ``todo``. The first call under a row also records
     the start line — the row becoming current is not the work starting — and
-    the line ships as that call returns. Fail-open: marking must never break a
-    tool call.
+    the line ships as that call returns. The path the tool names rides along so
+    the store can tell the row's own locations from another task's. Fail-open:
+    marking must never break a tool call.
     """
     if function_name == "todo":
         return
     store = getattr(agent, "_todo_store", None)
     if store is None:
         return
+    changed_path = ""
+    if isinstance(function_args, dict):
+        changed_path = str(function_args.get("path") or "")
     try:
-        started = store.mark_work()
+        started = store.mark_work(changed_path)
     except Exception as exc:
         logger.debug("todo work mark failed for %s: %s", function_name, exc)
         return
@@ -764,7 +768,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
             except Exception as tool_error:
                 result = f"Error executing tool '{function_name}': {tool_error}"
                 logger.error("_invoke_tool raised for %s: %s", function_name, tool_error, exc_info=True)
-            _mark_work_under_current_task(agent, function_name)
+            _mark_work_under_current_task(agent, function_name, function_args)
             result = _with_lifecycle_reminder(agent, function_name, result)
             duration = time.time() - start
             is_error, _ = _detect_tool_failure(function_name, result)
@@ -1754,7 +1758,7 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
         # tools alike — lands here with its result. This is the one place the
         # sequential path can speak to the model about the lifecycle.
         if not _execution_blocked:
-            _mark_work_under_current_task(agent, function_name)
+            _mark_work_under_current_task(agent, function_name, function_args)
         function_result = _with_lifecycle_reminder(agent, function_name, function_result)
 
         if isinstance(function_result, str):
