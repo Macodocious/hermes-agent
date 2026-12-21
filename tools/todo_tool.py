@@ -16,6 +16,7 @@ Design:
 
 import json
 import logging
+import os
 import re
 import threading
 from datetime import datetime, timezone
@@ -74,6 +75,70 @@ TASK_LABEL_SEPARATOR = "/"
 # A refusal names a row it cannot label by its content instead of by an id; the
 # content is capped because a task description can be a paragraph.
 TASK_REF_CONTENT_MAX_CHARS = 60
+
+# The specification document's Implementation Map table and the column whose
+# backticked path is the file a task's work must touch. Read from the document
+# on every check — a task edited mid-run governs immediately.
+IMPLEMENTATION_MAP_HEADING = "## Implementation Map"
+IMPLEMENTATION_MAP_LOCATION_COLUMN = "Location"
+
+
+def implementation_map_locations(spec_path: str) -> Optional[List[str]]:
+    """The file locations a specification document's Implementation Map names.
+
+    The document is read from disk on every call, never cached on the row.
+    Returns None when there is no specification path, the file cannot be read,
+    or the document carries no Implementation Map table — the caller then keeps
+    the pre-map credit rule.
+    """
+    if not spec_path:
+        return None
+    try:
+        with open(spec_path, "r", encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    inside = False
+    column: Optional[int] = None
+    locations: List[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped == IMPLEMENTATION_MAP_HEADING:
+            inside, column = True, None
+            continue
+        if not inside:
+            continue
+        if stripped.startswith("## "):
+            break
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if column is None:
+            if IMPLEMENTATION_MAP_LOCATION_COLUMN in cells:
+                column = cells.index(IMPLEMENTATION_MAP_LOCATION_COLUMN)
+            continue
+        if column >= len(cells):
+            continue
+        match = re.search(r"`([^`]+)`", cells[column])
+        if match and match.group(1) not in locations:
+            locations.append(match.group(1))
+    if not locations:
+        return None
+    return locations
+
+
+def read_specification_document(spec_path: str) -> str:
+    """The row's specification document text, or a line naming the missing one.
+
+    Read from disk each time a row becomes current — never cached on the row.
+    """
+    if not spec_path:
+        return "Specification document missing: this task names no spec path."
+    try:
+        with open(spec_path, "r", encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return f"Specification document missing: {spec_path} is not readable."
 
 
 def render_task_board(store: "TodoStore", items: List[Dict[str, Any]]) -> List[str]:
@@ -455,6 +520,20 @@ class TodoStore:
         # current, beside ``_worked_id`` so no model write can set it, reset at
         # the same tenure boundaries.
         self._work_count = 0
+        # Per-tenure snapshot of the files the current row's Implementation Map
+        # names: path -> [size, mtime_ns], or None for a file that was absent
+        # when the row became current. A change to one of them while the row is
+        # current is what credits the row as worked on.
+        self._map_snapshot: Dict[str, Any] = {}
+        # The crossing seen under the current row: {"path", "owner_id"}.
+        self._crossing: Dict[str, str] = {}
+        # Whether this tenure's crossing was already named in a tool result,
+        # and whether the turn-end pull-back already fired for this tenure.
+        self._crossing_reported = False
+        self._pullback_armed = False
+        # The last lifecycle line sent to the agent for this tenure, so the
+        # same reading is not repeated on every tool result.
+        self._lifecycle_line = ""
 
     def seed_from_user_message(self, text: Any, origin: str = "") -> Optional[Dict[str, str]]:
         """Seed an empty store with the user's opening message (P5).
@@ -1022,6 +1101,7 @@ class TodoStore:
             # performed it: the start line describes this call, not a later
             # one. A resumed task therefore carries a second start line.
             self._start_line_sent_id = str(item["id"])
+            self._open_tenure(item)
             self._record_notice(
                 NOTICE_STARTED,
                 item,
@@ -1097,6 +1177,12 @@ class TodoStore:
         self._worked_id = ""
         self._start_line_sent_id = ""
         self._work_count = 0
+        self._map_snapshot = {}
+        self._crossing = {}
+        self._crossing_reported = False
+        self._pullback_armed = False
+        self._lifecycle_line = ""
+        self._promote_successor(item)
         return {"ok": True, "item": item.copy()}
 
     def _promote_successor(self, item: Dict[str, Any]) -> None:
@@ -1124,14 +1210,58 @@ class TodoStore:
             self._worked_id = ""
             self._start_line_sent_id = ""
             self._work_count = 0
+            self._open_tenure(nxt)
 
-    def mark_work(self) -> bool:
+    @staticmethod
+    def _file_stamp(path: str) -> Optional[List[int]]:
+        """A file's size and modification time now, or None when it is absent."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return [int(stat.st_size), int(stat.st_mtime_ns)]
+
+    def _location_paths(self, item: Dict[str, Any]) -> Optional[List[str]]:
+        """The locations the row's Implementation Map names, read from its
+        specification document on every call."""
+        return implementation_map_locations(str(item.get("spec") or ""))
+
+    def _open_tenure(self, item: Dict[str, Any]) -> None:
+        """Snapshot the locations the newly current row's map names."""
+        locations = self._location_paths(item)
+        self._map_snapshot = (
+            {path: self._file_stamp(path) for path in locations} if locations else {}
+        )
+        self._crossing = {}
+        self._crossing_reported = False
+        self._pullback_armed = False
+        self._lifecycle_line = ""
+
+    def _owner_of_location(self, changed_path: str) -> Optional[Dict[str, Any]]:
+        """The row whose Implementation Map names ``changed_path``."""
+        target = os.path.realpath(changed_path)
+        for other in self._items:
+            locations = self._location_paths(other)
+            if not locations:
+                continue
+            if any(os.path.realpath(location) == target for location in locations):
+                return other
+        return None
+
+    def mark_work(self, changed_path: str = "") -> bool:
         """Record that a non-todo call ran under the current row.
 
         Called by the executor after every tool call. Records nothing when no
         row is current; the mark is what a close is checked against. The start
         line is not written here: the row entering work already spoke, inside
         the transition that opened it.
+
+        With a readable Implementation Map on the current row, the call credits
+        the row only when a file the map names changed since the row became
+        current, or when the call's changed path belongs to no task's map. A
+        change that lands on another task's map is recorded as a crossing and
+        credits nothing. Without a readable map the pre-map rule stands: any
+        non-todo call credits the row.
         """
         with self._lock:
             current = next(
@@ -1139,8 +1269,27 @@ class TodoStore:
             )
             if current is None:
                 return False
-            self._worked_id = str(current["id"])
             self._work_count += 1
+            locations = self._location_paths(current)
+            if locations is None:
+                self._worked_id = str(current["id"])
+                return False
+            if any(
+                self._file_stamp(path) != self._map_snapshot.get(path)
+                for path in locations
+            ):
+                self._worked_id = str(current["id"])
+                self._crossing = {}
+                return False
+            if changed_path:
+                owner = self._owner_of_location(changed_path)
+                if owner is None:
+                    self._worked_id = str(current["id"])
+                elif owner is not current:
+                    self._crossing = {
+                        "path": changed_path,
+                        "owner_id": str(owner["id"]),
+                    }
             return False
 
     def containment_refusal(self) -> str:
@@ -1172,6 +1321,53 @@ class TodoStore:
         """Non-todo calls recorded under the current tenure (pacing line)."""
         with self._lock:
             return self._work_count
+
+    def map_progress(self) -> Optional[tuple]:
+        """(changed, total) of the current row's mapped locations, or None."""
+        with self._lock:
+            current = next(
+                (i for i in self._items if i["status"] == "in_progress"), None
+            )
+            if current is None:
+                return None
+            locations = self._location_paths(current)
+            if locations is None:
+                return None
+            changed = sum(
+                1
+                for path in locations
+                if self._file_stamp(path) != self._map_snapshot.get(path)
+            )
+            return changed, len(locations)
+
+    def take_crossing(self) -> Optional[Dict[str, str]]:
+        """The crossing recorded under the current row, returned once."""
+        with self._lock:
+            if self._crossing_reported or not self._crossing:
+                return None
+            self._crossing_reported = True
+            return dict(self._crossing)
+
+    def current_crossing(self) -> Optional[Dict[str, str]]:
+        """The crossing recorded under the current row, without consuming it."""
+        with self._lock:
+            return dict(self._crossing) if self._crossing else None
+
+    def claim_pullback(self) -> bool:
+        """True the first time the turn-end pull-back fires for this tenure."""
+        with self._lock:
+            if self._pullback_armed:
+                return False
+            self._pullback_armed = True
+            return True
+
+    def send_lifecycle_line(self, text: str) -> bool:
+        """True when ``text`` differs from the last line sent for this tenure."""
+        with self._lock:
+            if text == self._lifecycle_line:
+                return False
+            self._lifecycle_line = text
+            return True
 
     def _record_notice(
         self,
@@ -1477,6 +1673,11 @@ class TodoStore:
                 "last_close_request": self._last_close_request,
                 "start_line_sent_id": self._start_line_sent_id,
                 "work_count": self._work_count,
+                "map_snapshot": self._map_snapshot,
+                "crossing": self._crossing,
+                "crossing_reported": self._crossing_reported,
+                "pullback_armed": self._pullback_armed,
+                "lifecycle_line": self._lifecycle_line,
             },
             ensure_ascii=False,
         )
@@ -1522,6 +1723,30 @@ class TodoStore:
         # non-integer value is read as zero rather than breaking the reload.
         raw_count = data.get("work_count", 0)
         store._work_count = raw_count if isinstance(raw_count, int) else 0
+        # The map snapshot and the crossing ride beside the marks so a reload
+        # keeps comparing the same tenure's files; a malformed entry is dropped
+        # to absent rather than breaking the reload.
+        snapshot = data.get("map_snapshot")
+        if isinstance(snapshot, dict):
+            store._map_snapshot = {
+                str(path): (
+                    [int(stamp[0]), int(stamp[1])]
+                    if isinstance(stamp, (list, tuple))
+                    and len(stamp) == 2
+                    and all(isinstance(value, int) for value in stamp)
+                    else None
+                )
+                for path, stamp in snapshot.items()
+            }
+        crossing = data.get("crossing")
+        if isinstance(crossing, dict) and crossing.get("owner_id"):
+            store._crossing = {
+                "path": str(crossing.get("path") or ""),
+                "owner_id": str(crossing.get("owner_id") or ""),
+            }
+        store._lifecycle_line = str(data.get("lifecycle_line") or "")
+        store._crossing_reported = bool(data.get("crossing_reported", False))
+        store._pullback_armed = bool(data.get("pullback_armed", False))
 
         # Restore pending lifecycle notices (defensive): only well-formed
         # entries survive, so a replayed store cannot inject a bogus notice.
@@ -1833,11 +2058,17 @@ def todo_tool(
     if store is None:
         return tool_error("TodoStore not initialized")
 
+    opened = None
     if action is not None:
         result = store.transition(action, item_id, reason or "", request_id=request_id)
         if not result.get("ok"):
             return tool_error(result.get("error", "lifecycle transition refused"))
         items = store.read()
+        # The row that became current: the started one for begin and resume,
+        # the promoted successor for a close. None when no tenure opened.
+        opened = result["item"] if action in ("begin", "resume") else next(
+            (item for item in items if item["status"] == "in_progress"), None
+        )
     elif todos is not None:
         # Guard: LLM sometimes sends todos as a JSON string instead of a list
         if isinstance(todos, str):
@@ -1876,7 +2107,7 @@ def todo_tool(
     def _count(status: str) -> int:
         return sum(1 for item in counted if item["status"] == status)
 
-    return json.dumps({
+    payload: Dict[str, Any] = {
         "task": store.current_card(),
         "captures": store.pending_captures(),
         "summary": {
@@ -1888,7 +2119,14 @@ def todo_tool(
             "cancelled": _count("cancelled"),
             "paused": _count("paused"),
         },
-    }, ensure_ascii=False)
+    }
+    if opened is not None:
+        # The task's specification document rides the result of the transition
+        # that made the row current — to the agent only, never a user surface.
+        payload["specification"] = read_specification_document(
+            str(opened.get("spec") or "")
+        )
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def check_todo_requirements() -> bool:

@@ -9,7 +9,7 @@ else: the block, the refusal text, the tool result, and the pacing line.
 
 import json
 
-from agent.task_manager import TASK_PACING_TOOL_REMINDER, tool_result_reminder
+from agent.task_manager import TASK_MAP_TOOL_REMINDER, tool_result_reminder
 from tools.todo_tool import TodoStore, todo_tool
 
 PLAN = "plan.md"
@@ -114,14 +114,34 @@ def test_the_tool_result_counts_the_plan():
     assert payload["task"]["content"] == "plan task 1"
 
 
-def test_the_pacing_line_names_the_plan_position():
+def test_the_pacing_line_names_the_plan_position(tmp_path):
     store = _incident_store()
+    target = tmp_path / "plan_task_1.py"
+    target.write_text("a", encoding="utf-8")
+    spec = tmp_path / "spec.md"
+    spec.write_text(
+        "# one\n\n## Implementation Map\n\n"
+        "| Unit | Location | Detail | Requirements | Design decision |\n"
+        "| ---- | -------- | ------ | ------------ | --------------- |\n"
+        f"| Unit | `{target}` | detail | 1 | 1 |\n",
+        encoding="utf-8",
+    )
+    store.write(
+        [
+            {
+                "id": "3",
+                "content": "plan task 1",
+                "status": "pending",
+                "plan": PLAN,
+                "spec": str(spec),
+            }
+        ],
+        merge=True,
+    )
     store.transition("begin", "1/11")
-    store.mark_work()
 
     line = tool_result_reminder(_Agent(store), "read_file")
 
-    assert line.startswith('[Task lifecycle] Task 1/11 "plan task 1" is current')
-    assert TASK_PACING_TOOL_REMINDER.format(
-        label="1/11", content="plan task 1", work_count=1
-    ) in line
+    assert line == TASK_MAP_TOOL_REMINDER.format(
+        label="1/11", content="plan task 1", changed=0, total=1
+    )

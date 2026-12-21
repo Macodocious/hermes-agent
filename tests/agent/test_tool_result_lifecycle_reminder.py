@@ -1,10 +1,11 @@
-"""The tool-result lifecycle reminder: one line per worked call, no refusal.
+"""The tool-result lifecycle line: the Implementation Map count, on change only.
 
 The turn-end audit speaks only after the turn. This speaks at the call that
 did the work, which is where the transition belongs. It refuses nothing and
 changes no row — the model still owns the transition.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,46 @@ def _agent(store: TodoStore) -> SimpleNamespace:
 @pytest.fixture(autouse=True)
 def _enabled(monkeypatch):
     monkeypatch.setattr("agent.task_manager._lifecycle_config", lambda: {"enabled": True})
+
+
+def _map_doc(tmp_path: Path, name: str, locations) -> str:
+    rows = "\n".join(
+        f"| Unit | `{location}` | detail | 1 | 1 |" for location in locations
+    )
+    document = (
+        f"# {name}\n\n## Implementation Map\n\n"
+        "| Unit | Location | Detail | Requirements | Design decision |\n"
+        "| ---- | -------- | ------ | ------------ | --------------- |\n"
+        f"{rows}\n\n## Functional Requirements\n\n1. one\n"
+    )
+    path = tmp_path / f"{name}.md"
+    path.write_text(document, encoding="utf-8")
+    return str(path)
+
+
+def _mapped_store(tmp_path: Path) -> TodoStore:
+    one = tmp_path / "one.py"
+    two = tmp_path / "two.py"
+    one.write_text("a", encoding="utf-8")
+    two.write_text("b", encoding="utf-8")
+    store = TodoStore()
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "Build the thing",
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "one", [one]),
+            },
+            {
+                "id": "2",
+                "content": "Second",
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "two", [two]),
+            },
+        ]
+    )
+    return store
 
 
 def _store_with(status: str) -> TodoStore:
@@ -74,49 +115,82 @@ def test_reminder_still_fires_for_a_paused_row() -> None:
     assert tool_result_reminder(agent, "read_file") == ""
 
 
-def test_pacing_fires_on_every_worked_call_and_the_count_climbs() -> None:
-    store = _store_with("in_progress")
+def test_map_line_reports_progress_and_ships_only_on_change(tmp_path: Path) -> None:
+    store = _mapped_store(tmp_path)
     agent = _agent(store)
-
-    store.mark_work()
-    first = tool_result_reminder(agent, "read_file")
-    assert first.startswith('[Task lifecycle] Task 1/1 "Build the thing" is current — ')
-    assert "— 1 tool calls under it" in first
-    assert "Close it with todo action=complete when its work is done." in first
-
-    store.mark_work()
-    second = tool_result_reminder(agent, "read_file")
-    assert "— 2 tool calls under it" in second
-
-    store.mark_work()
-    assert "— 3 tool calls under it" in tool_result_reminder(agent, "read_file")
-
-
-def test_pacing_restarts_for_a_task_promoted_in_the_same_turn() -> None:
-    store = TodoStore()
-    store.write([
-        {"id": "1", "content": "First", "status": "pending"},
-        {"id": "2", "content": "Second", "status": "pending"},
-    ])
     store.transition("begin", "1")
-    agent = _agent(store)
-    assert "Task 1/2 " in tool_result_reminder(agent, "read_file")
 
+    first = tool_result_reminder(agent, "read_file")
+    assert first == (
+        '[Task lifecycle] Task 1/2 "Build the thing" — 0 of 1 '
+        "Implementation Map locations changed."
+    )
+    assert tool_result_reminder(agent, "read_file") == ""
+
+    (tmp_path / "one.py").write_text("changed", encoding="utf-8")
+    store.mark_work()
+    done = tool_result_reminder(agent, "read_file")
+    assert "all 1 Implementation Map locations changed" in done
+    assert "Close it with todo action=complete." in done
+    assert tool_result_reminder(agent, "read_file") == ""
+
+
+def test_crossing_line_names_owner_and_current(tmp_path: Path) -> None:
+    store = _mapped_store(tmp_path)
+    agent = _agent(store)
+    store.transition("begin", "1")
+    (tmp_path / "two.py").write_text("changed", encoding="utf-8")
+    store.mark_work(str(tmp_path / "two.py"))
+
+    line = tool_result_reminder(agent, "read_file")
+
+    assert "task 2/2" in line
+    assert "Task 1/2 is current" in line
+    assert "todo action=complete" in line
+    assert "todo action=begin" in line
+    # Named once: the next call carries the map line, not the crossing again.
+    assert "That change is in a location" not in tool_result_reminder(agent, "read_file")
+
+
+def test_no_map_line_when_the_document_carries_no_map() -> None:
+    store = _store_with("in_progress")
+
+    assert tool_result_reminder(_agent(store), "read_file") == ""
+
+
+def test_map_line_resets_for_a_task_promoted_in_the_same_turn(tmp_path: Path) -> None:
+    store = _mapped_store(tmp_path)
+    agent = _agent(store)
+    store.transition("begin", "1")
+    assert "Task 1/2" in tool_result_reminder(agent, "read_file")
+
+    (tmp_path / "one.py").write_text("changed", encoding="utf-8")
     store.mark_work()
     store.transition("complete", "1")
 
     line = tool_result_reminder(agent, "read_file")
-    assert "Task 2/2 " in line
-    assert "— 0 tool calls under it" in line
+    assert "Task 2/2" in line
+    assert "0 of 1" in line
 
 
-def test_pacing_caps_long_content() -> None:
+def test_map_line_caps_long_content(tmp_path: Path) -> None:
+    target = tmp_path / "x.py"
+    target.write_text("a", encoding="utf-8")
     store = TodoStore()
-    store.write([{"id": "1", "content": "x" * 500, "status": "pending"}])
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "x" * 500,
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "x", [target]),
+            }
+        ]
+    )
     store.transition("begin", "1")
 
     line = tool_result_reminder(_agent(store), "read_file")
-    assert '"' + "x" * PACING_CONTENT_MAX_CHARS + "…\"" in line
+    assert '"' + "x" * PACING_CONTENT_MAX_CHARS + '…"' in line
 
 
 def test_count_survives_json_round_trip() -> None:
