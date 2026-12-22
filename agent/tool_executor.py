@@ -396,7 +396,11 @@ def _named_path_stamp(function_args) -> Any:
         return _PATH_UNSTAMPED
     from tools.todo_tool import TodoStore
 
-    return TodoStore.file_stamp(path)
+    try:
+        return TodoStore.file_stamp(path)
+    except Exception as exc:
+        logger.debug("todo path stamp failed for %s: %s", path, exc)
+        return None
 
 
 def _mark_work_under_current_task(
@@ -418,9 +422,9 @@ def _mark_work_under_current_task(
         return
     changed_path = ""
     named = _named_path(function_args)
-    if named and before is not _PATH_UNSTAMPED and store.file_stamp(named) != before:
-        changed_path = named
     try:
+        if named and before is not _PATH_UNSTAMPED and store.file_stamp(named) != before:
+            changed_path = named
         started = store.mark_work(changed_path)
     except Exception as exc:
         logger.debug("todo work mark failed for %s: %s", function_name, exc)

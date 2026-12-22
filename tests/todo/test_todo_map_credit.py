@@ -96,3 +96,36 @@ def test_a_change_to_an_unmapped_path_credits_the_row(tmp_path: Path) -> None:
     other.write_text("changed", encoding="utf-8")
     _mark_work_under_current_task(agent, "patch", args, before)
     assert store.transition("complete", "1")["ok"] is True
+
+
+def test_a_null_byte_path_is_an_absent_stamp(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.transition("begin", "1")["ok"] is True
+    assert TodoStore.file_stamp("a\x00b") is None
+    args = {"path": "a\x00b"}
+    before = _named_path_stamp(args)
+    assert before is None
+    agent = SimpleNamespace(_todo_store=store, _lifecycle_reminder_issued=False)
+    _mark_work_under_current_task(agent, "read_file", args, before)
+    assert store.transition("complete", "1")["ok"] is False
+
+
+def test_a_raising_pre_call_stamp_fails_open(monkeypatch) -> None:
+    def raise_stamp(path: str):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(TodoStore, "file_stamp", staticmethod(raise_stamp))
+    assert _named_path_stamp({"path": "/tmp/x"}) is None
+
+
+def test_a_raising_stamp_does_not_escape_marking(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.transition("begin", "1")["ok"] is True
+
+    def raise_stamp(path: str):
+        raise RuntimeError("boom")
+
+    store.file_stamp = raise_stamp
+    agent = SimpleNamespace(_todo_store=store, _lifecycle_reminder_issued=False)
+    _mark_work_under_current_task(agent, "read_file", {"path": "/tmp/x"}, [1, 2])
+    assert store.transition("complete", "1")["ok"] is False
