@@ -1217,7 +1217,7 @@ class TodoStore:
         """A file's size and modification time now, or None when it is absent."""
         try:
             stat = os.stat(path)
-        except OSError:
+        except (OSError, ValueError):
             return None
         return [int(stat.st_size), int(stat.st_mtime_ns)]
 
