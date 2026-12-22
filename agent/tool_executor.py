@@ -375,14 +375,41 @@ def _containment_block(agent, function_name: str) -> Optional[str]:
         return None
 
 
-def _mark_work_under_current_task(agent, function_name: str, function_args=None) -> None:
+_PATH_UNSTAMPED = object()
+
+
+def _named_path(function_args) -> str:
+    """The path the call named, or empty when it named none."""
+    if not isinstance(function_args, dict):
+        return ""
+    return str(function_args.get("path") or "")
+
+
+def _named_path_stamp(function_args) -> Any:
+    """The named path's size and modification time before the call runs.
+
+    ``_PATH_UNSTAMPED`` when the call named no path, so the comparison after
+    the call credits nothing.
+    """
+    path = _named_path(function_args)
+    if not path:
+        return _PATH_UNSTAMPED
+    from tools.todo_tool import TodoStore
+
+    return TodoStore.file_stamp(path)
+
+
+def _mark_work_under_current_task(
+    agent, function_name: str, function_args=None, before: Any = _PATH_UNSTAMPED
+) -> None:
     """Record that this call counts as work under the current task.
 
     Work is any call except ``todo``. The first call under a row also records
     the start line — the row becoming current is not the work starting — and
-    the line ships as that call returns. The path the tool names rides along so
-    the store can tell the row's own locations from another task's. Fail-open:
-    marking must never break a tool call.
+    the line ships as that call returns. The path the tool names rides along
+    only when the path's size or modification time moved since ``before``, so a
+    read of an unmapped path credits nothing. Fail-open: marking must never
+    break a tool call.
     """
     if function_name == "todo":
         return
@@ -390,8 +417,9 @@ def _mark_work_under_current_task(agent, function_name: str, function_args=None)
     if store is None:
         return
     changed_path = ""
-    if isinstance(function_args, dict):
-        changed_path = str(function_args.get("path") or "")
+    named = _named_path(function_args)
+    if named and before is not _PATH_UNSTAMPED and store.file_stamp(named) != before:
+        changed_path = named
     try:
         started = store.mark_work(changed_path)
     except Exception as exc:
@@ -735,6 +763,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
         # ContextVars are propagated by propagate_context_to_thread() at the
         # submit site below (GHSA-qg5c-hvr5-hjgr, #13617).
         start = time.time()
+        path_before = _named_path_stamp(function_args)
         try:
             try:
                 result = agent._invoke_tool(
@@ -768,7 +797,9 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
             except Exception as tool_error:
                 result = f"Error executing tool '{function_name}': {tool_error}"
                 logger.error("_invoke_tool raised for %s: %s", function_name, tool_error, exc_info=True)
-            _mark_work_under_current_task(agent, function_name, function_args)
+            _mark_work_under_current_task(
+                agent, function_name, function_args, path_before
+            )
             result = _with_lifecycle_reminder(agent, function_name, result)
             duration = time.time() - start
             is_error, _ = _detect_tool_failure(function_name, result)
@@ -1354,6 +1385,7 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 pass  # never block tool execution
 
         tool_start_time = time.time()
+        path_before = _named_path_stamp(function_args)
 
         if _block_msg is not None:
             # Tool blocked by plugin policy — return error without executing.
@@ -1758,7 +1790,9 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
         # tools alike — lands here with its result. This is the one place the
         # sequential path can speak to the model about the lifecycle.
         if not _execution_blocked:
-            _mark_work_under_current_task(agent, function_name, function_args)
+            _mark_work_under_current_task(
+                agent, function_name, function_args, path_before
+            )
         function_result = _with_lifecycle_reminder(agent, function_name, function_result)
 
         if isinstance(function_result, str):

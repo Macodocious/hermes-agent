@@ -152,6 +152,43 @@ def test_crossing_line_names_owner_and_current(tmp_path: Path) -> None:
     assert "That change is in a location" not in tool_result_reminder(agent, "read_file")
 
 
+def test_a_second_crossing_location_is_named(tmp_path: Path) -> None:
+    one, two, three = tmp_path / "one.py", tmp_path / "two.py", tmp_path / "three.py"
+    for path in (one, two, three):
+        path.write_text("a", encoding="utf-8")
+    store = TodoStore()
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "Build the thing",
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "one", [one]),
+            },
+            {
+                "id": "2",
+                "content": "Second",
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "two", [two]),
+            },
+            {
+                "id": "3",
+                "content": "Third",
+                "status": "pending",
+                "spec": _map_doc(tmp_path, "three", [three]),
+            },
+        ]
+    )
+    agent = _agent(store)
+    store.transition("begin", "1")
+    two.write_text("changed", encoding="utf-8")
+    store.mark_work(str(two))
+    assert "task 2/3" in tool_result_reminder(agent, "read_file")
+    three.write_text("changed", encoding="utf-8")
+    store.mark_work(str(three))
+    assert "task 3/3" in tool_result_reminder(agent, "read_file")
+
+
 def test_no_map_line_when_the_document_carries_no_map() -> None:
     store = _store_with("in_progress")
 

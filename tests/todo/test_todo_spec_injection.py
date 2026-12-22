@@ -50,3 +50,10 @@ def test_missing_document_is_named(tmp_path: Path) -> None:
     store.write([{"id": "1", "content": "one", "status": "pending"}])
     payload = json.loads(todo_tool(action="begin", item_id="1", store=store))
     assert "Specification document missing" in payload["specification"]
+
+
+def test_a_repeated_begin_carries_no_document(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    todo_tool(action="begin", item_id="1", store=store)
+    payload = json.loads(todo_tool(action="begin", item_id="1", store=store))
+    assert "specification" not in payload
