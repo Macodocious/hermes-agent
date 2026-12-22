@@ -527,9 +527,9 @@ class TodoStore:
         self._map_snapshot: Dict[str, Any] = {}
         # The crossing seen under the current row: {"path", "owner_id"}.
         self._crossing: Dict[str, str] = {}
-        # Whether this tenure's crossing was already named in a tool result,
-        # and whether the turn-end pull-back already fired for this tenure.
-        self._crossing_reported = False
+        # The crossing location already named in a tool result for this
+        # tenure, and whether the turn-end pull-back already fired for it.
+        self._crossing_reported = ""
         self._pullback_armed = False
         # The last lifecycle line sent to the agent for this tenure, so the
         # same reading is not repeated on every tool result.
@@ -1060,7 +1060,7 @@ class TodoStore:
             # ``complete`` began it. Idempotent, so the agent's own ``begin``
             # is not refused for a task the store already started, and no
             # second start notice is recorded.
-            return {"ok": True, "item": item.copy()}
+            return {"ok": True, "item": item.copy(), "unchanged": True}
         allowed = _LIFECYCLE_TRANSITIONS.get(action, set())
         if item["status"] not in allowed:
             return {
@@ -1179,7 +1179,7 @@ class TodoStore:
         self._work_count = 0
         self._map_snapshot = {}
         self._crossing = {}
-        self._crossing_reported = False
+        self._crossing_reported = ""
         self._pullback_armed = False
         self._lifecycle_line = ""
         self._promote_successor(item)
@@ -1213,7 +1213,7 @@ class TodoStore:
             self._open_tenure(nxt)
 
     @staticmethod
-    def _file_stamp(path: str) -> Optional[List[int]]:
+    def file_stamp(path: str) -> Optional[List[int]]:
         """A file's size and modification time now, or None when it is absent."""
         try:
             stat = os.stat(path)
@@ -1230,10 +1230,10 @@ class TodoStore:
         """Snapshot the locations the newly current row's map names."""
         locations = self._location_paths(item)
         self._map_snapshot = (
-            {path: self._file_stamp(path) for path in locations} if locations else {}
+            {path: self.file_stamp(path) for path in locations} if locations else {}
         )
         self._crossing = {}
-        self._crossing_reported = False
+        self._crossing_reported = ""
         self._pullback_armed = False
         self._lifecycle_line = ""
 
@@ -1275,7 +1275,7 @@ class TodoStore:
                 self._worked_id = str(current["id"])
                 return False
             if any(
-                self._file_stamp(path) != self._map_snapshot.get(path)
+                self.file_stamp(path) != self._map_snapshot.get(path)
                 for path in locations
             ):
                 self._worked_id = str(current["id"])
@@ -1336,16 +1336,19 @@ class TodoStore:
             changed = sum(
                 1
                 for path in locations
-                if self._file_stamp(path) != self._map_snapshot.get(path)
+                if self.file_stamp(path) != self._map_snapshot.get(path)
             )
             return changed, len(locations)
 
     def take_crossing(self) -> Optional[Dict[str, str]]:
-        """The crossing recorded under the current row, returned once."""
+        """The crossing recorded under the current row, returned once per location."""
         with self._lock:
-            if self._crossing_reported or not self._crossing:
+            if not self._crossing:
                 return None
-            self._crossing_reported = True
+            key = f"{self._crossing.get('path', '')}|{self._crossing.get('owner_id', '')}"
+            if self._crossing_reported == key:
+                return None
+            self._crossing_reported = key
             return dict(self._crossing)
 
     def current_crossing(self) -> Optional[Dict[str, str]]:
@@ -1745,7 +1748,8 @@ class TodoStore:
                 "owner_id": str(crossing.get("owner_id") or ""),
             }
         store._lifecycle_line = str(data.get("lifecycle_line") or "")
-        store._crossing_reported = bool(data.get("crossing_reported", False))
+        reported = data.get("crossing_reported", "")
+        store._crossing_reported = reported if isinstance(reported, str) else ""
         store._pullback_armed = bool(data.get("pullback_armed", False))
 
         # Restore pending lifecycle notices (defensive): only well-formed
@@ -2066,9 +2070,12 @@ def todo_tool(
         items = store.read()
         # The row that became current: the started one for begin and resume,
         # the promoted successor for a close. None when no tenure opened.
-        opened = result["item"] if action in ("begin", "resume") else next(
-            (item for item in items if item["status"] == "in_progress"), None
-        )
+        if action in ("begin", "resume"):
+            opened = None if result.get("unchanged") else result["item"]
+        elif action == "complete":
+            opened = next(
+                (item for item in items if item["status"] == "in_progress"), None
+            )
     elif todos is not None:
         # Guard: LLM sometimes sends todos as a JSON string instead of a list
         if isinstance(todos, str):

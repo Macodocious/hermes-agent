@@ -1,7 +1,9 @@
 """Work credit follows the Implementation Map's locations, not the call count."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
+from agent.tool_executor import _mark_work_under_current_task, _named_path_stamp
 from tools.todo_tool import TodoStore
 
 
@@ -69,4 +71,28 @@ def test_a_store_without_specs_keeps_the_any_call_credit(tmp_path: Path) -> None
     store.write([{"id": "1", "content": "one", "status": "pending"}])
     store.transition("begin", "1")
     store.mark_work()
+    assert store.transition("complete", "1")["ok"] is True
+
+
+def test_a_read_of_an_unmapped_path_credits_nothing(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.transition("begin", "1")["ok"] is True
+    other = tmp_path / "unrelated.txt"
+    other.write_text("hello", encoding="utf-8")
+    args = {"path": str(other)}
+    agent = SimpleNamespace(_todo_store=store, _lifecycle_reminder_issued=False)
+    _mark_work_under_current_task(agent, "read_file", args, _named_path_stamp(args))
+    assert store.transition("complete", "1")["ok"] is False
+
+
+def test_a_change_to_an_unmapped_path_credits_the_row(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.transition("begin", "1")["ok"] is True
+    other = tmp_path / "unrelated.txt"
+    other.write_text("hello", encoding="utf-8")
+    args = {"path": str(other)}
+    agent = SimpleNamespace(_todo_store=store, _lifecycle_reminder_issued=False)
+    before = _named_path_stamp(args)
+    other.write_text("changed", encoding="utf-8")
+    _mark_work_under_current_task(agent, "patch", args, before)
     assert store.transition("complete", "1")["ok"] is True
