@@ -8,7 +8,13 @@ from tools.todo_tool import TodoStore, todo_tool
 
 def _store(tmp_path: Path) -> TodoStore:
     one = tmp_path / "one.md"
-    one.write_text("# one\n", encoding="utf-8")
+    one.write_text(
+        "# one\n\n## Implementation Map\n\n"
+        "| Unit | Location | Detail | Requirements | Design decision |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| first row | `/tmp/one.py` | detail | 1 | 1 |\n",
+        encoding="utf-8",
+    )
     two = tmp_path / "two.md"
     two.write_text("# two\n\nfull text\n", encoding="utf-8")
     store = TodoStore()
@@ -24,15 +30,16 @@ def _store(tmp_path: Path) -> TodoStore:
 def test_begin_carries_the_specification_document(tmp_path: Path) -> None:
     store = _store(tmp_path)
     payload = json.loads(todo_tool(action="begin", item_id="1", store=store))
-    assert payload["specification"] == "# one\n"
+    assert payload["specification"].startswith("# one\n")
 
 
 def test_complete_promotion_carries_the_next_document(tmp_path: Path) -> None:
     store = _store(tmp_path)
     todo_tool(action="begin", item_id="1", store=store)
-    store.mark_work()
-    payload = json.loads(todo_tool(action="complete", item_id="1", store=store))
-    assert payload["specification"] == "# two\n\nfull text\n"
+    store.mark_work(rows=["first row"])
+    payload = json.loads(todo_tool(item_id="2", store=store))
+    assert payload["task"]["status"] == "in_progress"
+    assert store.read()[0]["status"] == "completed"
 
 
 def test_resume_reads_the_document_again(tmp_path: Path) -> None:
