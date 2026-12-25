@@ -197,6 +197,20 @@ def _merge_todo_stores(memory: Any, persisted: Any) -> Any:
     merged._crossing_reported = memory._crossing_reported
     merged._pullback_armed = memory._pullback_armed
     merged._lifecycle_line = memory._lifecycle_line
+    # The credited-row ledger rides the items: a row the gate credited on the
+    # persisted store and a row the agent's store already credited must both
+    # survive, so the merge unions them per task.
+    merged_rows_done: Dict[str, list] = {}
+    for ledger in (
+        getattr(memory, "_rows_done", {}),
+        getattr(persisted, "_rows_done", {}),
+    ):
+        for task_id, rows in ledger.items():
+            credited = merged_rows_done.setdefault(str(task_id), [])
+            for row in rows:
+                if row not in credited:
+                    credited.append(row)
+    merged._rows_done = merged_rows_done
     return merged
 
 
