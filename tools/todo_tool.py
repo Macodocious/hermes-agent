@@ -81,6 +81,7 @@ TASK_REF_CONTENT_MAX_CHARS = 60
 # on every check — a task edited mid-run governs immediately.
 IMPLEMENTATION_MAP_HEADING = "## Implementation Map"
 IMPLEMENTATION_MAP_LOCATION_COLUMN = "Location"
+IMPLEMENTATION_MAP_UNIT_COLUMN = "Unit"
 
 
 def implementation_map_locations(spec_path: str) -> Optional[List[str]]:
@@ -125,6 +126,46 @@ def implementation_map_locations(spec_path: str) -> Optional[List[str]]:
     if not locations:
         return None
     return locations
+
+
+def implementation_map_rows(spec_path: str) -> Optional[List[str]]:
+    """The row names a specification document's Implementation Map declares.
+
+    Returns None when there is no specification path or it cannot be read, and
+    an empty list when the document carries no readable map table.
+    """
+    if not spec_path:
+        return None
+    try:
+        with open(spec_path, "r", encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    inside = False
+    column: Optional[int] = None
+    rows: List[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped == IMPLEMENTATION_MAP_HEADING:
+            inside, column = True, None
+            continue
+        if not inside:
+            continue
+        if stripped.startswith("## "):
+            break
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if column is None:
+            if IMPLEMENTATION_MAP_UNIT_COLUMN in cells:
+                column = cells.index(IMPLEMENTATION_MAP_UNIT_COLUMN)
+            continue
+        if column >= len(cells):
+            continue
+        name = cells[column].strip("`").strip()
+        if name and not set(name) <= set("-: ") and name not in rows:
+            rows.append(name)
+    return rows
 
 
 def read_specification_document(spec_path: str) -> str:
@@ -478,6 +519,7 @@ class TodoStore:
 
     def __init__(self):
         self._items: List[Dict[str, str]] = []
+        self._rows_done: Dict[str, List[str]] = {}
         # Persistent candidate buffer for new-request capture (P3). Each
         # entry: {id, content, source: "user", status, captured_at}. Bounded
         # to MAX_CAPTURED_REQUESTS; disposition is the model's explicit,
@@ -1154,6 +1196,27 @@ class TodoStore:
         # carry work, and a message may close one task: those two checks are
         # what spread the completion notices along the work instead of letting
         # a list be ticked off in one batch at the end.
+        spec_path = str(item.get("spec") or "")
+        if spec_path:
+            map_rows = implementation_map_rows(spec_path)
+            if not map_rows:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"cannot complete {self._task_ref(item)}: its "
+                        f"Implementation Map has no readable rows"
+                    ),
+                }
+            credited = set(self._rows_done.get(item_id, []))
+            missing = [row for row in map_rows if row not in credited]
+            if missing:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"cannot complete {self._task_ref(item)}: map rows still "
+                        f"uncredited: {', '.join(missing)}"
+                    ),
+                }
         if self._worked_id != item_id:
             return {
                 "ok": False,
@@ -1248,20 +1311,17 @@ class TodoStore:
                 return other
         return None
 
-    def mark_work(self, changed_path: str = "") -> bool:
+    def mark_work(self, changed_path: str = "", rows=None) -> bool:
         """Record that a non-todo call ran under the current row.
 
         Called by the executor after every tool call. Records nothing when no
-        row is current; the mark is what a close is checked against. The start
-        line is not written here: the row entering work already spoke, inside
-        the transition that opened it.
+        row is current; the mark is what a close is checked against.
 
-        With a readable Implementation Map on the current row, the call credits
-        the row only when a file the map names changed since the row became
-        current, or when the call's changed path belongs to no task's map. A
-        change that lands on another task's map is recorded as a crossing and
-        credits nothing. Without a readable map the pre-map rule stands: any
-        non-todo call credits the row.
+        A row of the current task's Implementation Map is credited only from
+        the rows the user picked on an approval prompt. Without a
+        specification document the pre-map rule stands: any non-todo call
+        credits the row. When the map's last row is credited the task
+        completes and the next row is promoted.
         """
         with self._lock:
             current = next(
@@ -1270,26 +1330,23 @@ class TodoStore:
             if current is None:
                 return False
             self._work_count += 1
-            locations = self._location_paths(current)
-            if locations is None:
+            spec_path = str(current.get("spec") or "")
+            if not spec_path:
                 self._worked_id = str(current["id"])
                 return False
-            if any(
-                self.file_stamp(path) != self._map_snapshot.get(path)
-                for path in locations
-            ):
-                self._worked_id = str(current["id"])
-                self._crossing = {}
+            map_rows = implementation_map_rows(spec_path)
+            if not map_rows:
                 return False
-            if changed_path:
-                owner = self._owner_of_location(changed_path)
-                if owner is None:
-                    self._worked_id = str(current["id"])
-                elif owner is not current:
-                    self._crossing = {
-                        "path": changed_path,
-                        "owner_id": str(owner["id"]),
-                    }
+            picked = [str(row) for row in (rows or []) if str(row) in map_rows]
+            if not picked:
+                return False
+            done = self._rows_done.setdefault(str(current["id"]), [])
+            for row in picked:
+                if row not in done:
+                    done.append(row)
+            self._worked_id = str(current["id"])
+            if set(map_rows) <= set(done):
+                self.transition("complete", current["id"], "")
             return False
 
     def containment_refusal(self) -> str:
@@ -1673,6 +1730,7 @@ class TodoStore:
                 "next_capture_id": self._next_capture_id,
                 "seeded": self._seeded,
                 "worked_id": self._worked_id,
+                "rows_done": self._rows_done,
                 "last_close_request": self._last_close_request,
                 "start_line_sent_id": self._start_line_sent_id,
                 "work_count": self._work_count,
@@ -1715,6 +1773,13 @@ class TodoStore:
         # ticked without work, a message that already closed a task and could
         # close another, or a row whose start line would be announced twice.
         store._worked_id = str(data.get("worked_id", "") or "").strip()
+        raw_rows_done = data.get("rows_done")
+        if isinstance(raw_rows_done, dict):
+            store._rows_done = {
+                str(task_id): [str(row) for row in rows if str(row)]
+                for task_id, rows in raw_rows_done.items()
+                if isinstance(rows, list)
+            }
         store._last_close_request = str(
             data.get("last_close_request", "") or ""
         ).strip()
