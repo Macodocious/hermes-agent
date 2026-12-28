@@ -1140,25 +1140,26 @@ class TodoStore:
         # what spread the completion notices along the work instead of letting
         # a list be ticked off in one batch at the end.
         spec_path = str(item.get("spec") or "")
-        map_rows = implementation_map_rows(spec_path)
-        if not map_rows:
-            return {
-                "ok": False,
-                "error": (
-                    f"cannot complete {self._task_ref(item)}: its "
-                    f"Implementation Map has no readable rows"
-                ),
-            }
-        credited = set(self._rows_done.get(item_id, []))
-        missing = [row for row in map_rows if row not in credited]
-        if missing:
-            return {
-                "ok": False,
-                "error": (
-                    f"cannot complete {self._task_ref(item)}: map rows still "
-                    f"uncredited: {', '.join(missing)}"
-                ),
-            }
+        if spec_path:
+            map_rows = implementation_map_rows(spec_path)
+            if not map_rows:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"cannot complete {self._task_ref(item)}: its "
+                        f"Implementation Map has no readable rows"
+                    ),
+                }
+            credited = set(self._rows_done.get(item_id, []))
+            missing = [row for row in map_rows if row not in credited]
+            if missing:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"cannot complete {self._task_ref(item)}: map rows still "
+                        f"uncredited: {', '.join(missing)}"
+                    ),
+                }
         if self._worked_id != item_id:
             return {
                 "ok": False,

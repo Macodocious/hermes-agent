@@ -90,16 +90,16 @@ def test_task_without_readable_map_refuses_close(tmp_path):
     assert "no readable rows" in result["error"]
 
 
-def test_no_spec_refuses_close(tmp_path):
-    """A task with no specification document is refused a close like an empty map."""
+def test_no_spec_closes_on_the_worked_mark(tmp_path):
+    """A task with no specification document skips the Implementation Map check."""
     store = TodoStore.from_json(
         json.dumps({"items": [{"id": "1", "content": "task", "status": "pending"}]})
     )
     store.transition("begin", "1", "")
     store.mark_work()
     result = store.transition("complete", "1", "")
-    assert result["ok"] is False
-    assert "no readable rows" in result["error"]
+    assert result["ok"] is True
+    assert result["item"]["status"] == "completed"
 
 
 def test_a_pick_for_a_stale_task_id_credits_nothing(tmp_path):
