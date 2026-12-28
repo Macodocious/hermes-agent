@@ -8,11 +8,18 @@ close promotes nothing, so the next task starts only by the agent's begin.
 
 from tools.todo_tool import NOTICE_STARTED, TodoStore, todo_tool
 
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
 
 def _store(*contents):
     store = TodoStore()
     store.write([
-        {"id": str(index), "content": text, "status": "pending"}
+        {
+            "id": str(index),
+            "content": text,
+            "status": "pending",
+            "spec": one_row_spec(f"{text}.md"),
+        }
         for index, text in enumerate(contents, start=1)
     ])
     store.drain_notices()
@@ -83,8 +90,7 @@ class TestCloseStartsTheSuccessor:
     def test_completing_makes_the_next_row_current(self):
         store = _store("one", "two")
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
-        assert store.transition("complete", "1")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         assert store.read()[1]["status"] == "in_progress"
         store.drain_notices()
         assert _starts(store) == []

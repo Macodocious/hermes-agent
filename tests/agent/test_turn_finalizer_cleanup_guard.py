@@ -186,14 +186,23 @@ def test_text_response_on_last_allowed_call_is_completed():
 
 
 def _final_close_store():
+    from tests.todo.map_helpers import MAP_ROW, one_row_spec
     from tools.todo_tool import TodoStore
 
     store = TodoStore()
-    store.write([{"id": "1", "content": "one", "status": "pending"}])
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "one",
+                "status": "pending",
+                "spec": one_row_spec("final-close.md"),
+            }
+        ]
+    )
     store.transition("begin", "1")
-    store.mark_work()
     store.drain_notices()
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     return store
 
 

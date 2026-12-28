@@ -8,6 +8,7 @@ drops the oldest line that is not held.
 
 import logging
 
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
 from tools.todo_tool import (
     MAX_TODO_NOTICES,
     NOTICE_COMPLETED,
@@ -19,8 +20,20 @@ from tools.todo_tool import (
 def _plan_store():
     store = TodoStore()
     store.write([
-        {"id": "1", "content": "a", "status": "pending", "plan": "p.md"},
-        {"id": "2", "content": "b", "status": "pending", "plan": "p.md"},
+        {
+            "id": "1",
+            "content": "a",
+            "status": "pending",
+            "plan": "p.md",
+            "spec": one_row_spec("a.md"),
+        },
+        {
+            "id": "2",
+            "content": "b",
+            "status": "pending",
+            "plan": "p.md",
+            "spec": one_row_spec("b.md"),
+        },
     ])
     store.drain_notices()
     return store
@@ -28,11 +41,9 @@ def _plan_store():
 
 def _close_final(store):
     assert store.transition("begin", "1")["ok"]
-    store.mark_work()
-    assert store.transition("complete", "1")["ok"]
+    store.mark_work(rows=[MAP_ROW])
     assert store.transition("begin", "2")["ok"]
-    store.mark_work()
-    assert store.transition("complete", "2")["ok"]
+    store.mark_work(rows=[MAP_ROW])
     # The close itself records nothing; the held-line mechanics are still
     # exercised directly so the label freeze and the cap stay covered.
     store._record_notice(
@@ -118,12 +129,20 @@ class TestFrozenLabel:
 class TestCapSparesTheHeldLine:
     def test_the_held_line_survives_a_full_queue(self, caplog):
         store = TodoStore()
-        store.write([{"id": "1", "content": "one", "status": "pending"}])
+        store.write(
+            [
+                {
+                    "id": "1",
+                    "content": "one",
+                    "status": "pending",
+                    "spec": one_row_spec("one.md"),
+                }
+            ]
+        )
         store.drain_notices()
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
         store.drain_notices()
-        assert store.transition("complete", "1")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         store._record_notice(
             NOTICE_COMPLETED,
             {"id": "1", "content": "one"},

@@ -60,9 +60,21 @@ def test_a_row_of_another_task_is_not_credited(tmp_path: Path) -> None:
     assert store._rows_done == {}
 
 
-def test_a_store_without_specs_keeps_the_any_call_credit(tmp_path: Path) -> None:
+def test_a_store_without_specs_refuses_the_close(tmp_path: Path) -> None:
     store = TodoStore()
     store.write([{"id": "1", "content": "one", "status": "pending"}])
     assert store.transition("begin", "1")["ok"] is True
     store.mark_work()
-    assert store.transition("complete", "1")["ok"] is True
+    result = store.transition("complete", "1")
+    assert result["ok"] is False
+    assert "no readable rows" in result["error"]
+
+
+def test_a_pick_for_another_task_id_credits_nothing(tmp_path: Path) -> None:
+    """The task id a pick was built for is the one it credits."""
+    store = _store(tmp_path)
+    assert store.transition("begin", "1")["ok"] is True
+    store.mark_work(rows=["one check"], task_id="2")
+    assert store._rows_done == {}
+    store.mark_work(rows=["one check"], task_id="1")
+    assert store._rows_done.get("1") == ["one check"]

@@ -47,7 +47,7 @@ def _store_with_spec(tmp_path):
 def test_no_credit_without_picked_rows(tmp_path):
     store = _store_with_spec(tmp_path)
     store.transition("begin", "1", "")
-    store.mark_work("")
+    store.mark_work()
     result = store.transition("complete", "1", "")
     assert result["ok"] is False
     assert "check one" in result["error"]
@@ -84,19 +84,33 @@ def test_row_of_another_map_is_not_credited(tmp_path):
 def test_task_without_readable_map_refuses_close(tmp_path):
     store = _store(tmp_path, [("first", NO_MAP_SPEC)])
     store.transition("begin", "1", "")
-    store.mark_work("")
+    store.mark_work()
     result = store.transition("complete", "1", "")
     assert result["ok"] is False
     assert "no readable rows" in result["error"]
 
 
-def test_no_spec_keeps_pre_map_rule(tmp_path):
+def test_no_spec_refuses_close(tmp_path):
+    """A task with no specification document is refused a close like an empty map."""
     store = TodoStore.from_json(
         json.dumps({"items": [{"id": "1", "content": "task", "status": "pending"}]})
     )
     store.transition("begin", "1", "")
     store.mark_work()
-    assert store.transition("complete", "1", "")["ok"] is True
+    result = store.transition("complete", "1", "")
+    assert result["ok"] is False
+    assert "no readable rows" in result["error"]
+
+
+def test_a_pick_for_a_stale_task_id_credits_nothing(tmp_path):
+    """A pick carries the task it was built for; another current task gets nothing."""
+    store = _store_with_spec(tmp_path)
+    store.transition("begin", "1", "")
+    store.mark_work(rows=["check one"], task_id="2")
+    assert store._rows_done == {}
+    assert store.transition("complete", "1", "")["ok"] is False
+    store.mark_work(rows=["check one"], task_id="1")
+    assert store._rows_done.get("1") == ["check one"]
 
 
 def test_ledger_survives_round_trip(tmp_path):

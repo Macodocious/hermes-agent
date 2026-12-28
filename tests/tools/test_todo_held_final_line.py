@@ -7,13 +7,19 @@ still ships.
 """
 
 from agent import task_manager
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
 from tools.todo_tool import NOTICE_COMPLETED, TodoStore
 
 
 def _store(*contents):
     store = TodoStore()
     store.write([
-        {"id": str(index), "content": text, "status": "pending"}
+        {
+            "id": str(index),
+            "content": text,
+            "status": "pending",
+            "spec": one_row_spec(f"{text}.md"),
+        }
         for index, text in enumerate(contents, start=1)
     ])
     store.drain_notices()
@@ -31,9 +37,8 @@ class TestFinalClose:
     def test_a_close_with_a_successor_records_its_line(self):
         store = _store("one", "two")
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
         store.drain_notices()
-        assert store.transition("complete", "1")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         notice = next(
             n for n in store.pending_notices() if n["kind"] == NOTICE_COMPLETED
         )
@@ -42,9 +47,8 @@ class TestFinalClose:
     def test_a_close_with_no_successor_records_an_unheld_line(self):
         store = _store("one")
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
         store.drain_notices()
-        assert store.transition("complete", "1")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         notice = next(
             n for n in store.pending_notices() if n["kind"] == NOTICE_COMPLETED
         )
@@ -64,13 +68,11 @@ class TestDrain:
     def test_both_closes_ship_in_their_own_calls(self):
         store = _store("one", "two")
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
+        store.mark_work(rows=[MAP_ROW])
         store.drain_notices()
-        assert store.transition("complete", "1")["ok"]
         assert store.transition("begin", "2")["ok"]
         store.drain_notices()
-        store.mark_work()
-        assert store.transition("complete", "2")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         sent = []
 
         task_manager._emit_pending_notices(_agent(store, sent.append))
@@ -83,9 +85,8 @@ class TestRelease:
     def test_release_ships_the_final_close(self):
         store = _store("one")
         assert store.transition("begin", "1")["ok"]
-        store.mark_work()
         store.drain_notices()
-        assert store.transition("complete", "1")["ok"]
+        store.mark_work(rows=[MAP_ROW])
         sent = []
 
         task_manager.release_held_notices(_agent(store, sent.append))

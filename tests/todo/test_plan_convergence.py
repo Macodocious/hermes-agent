@@ -8,6 +8,7 @@ The test drives the real store; it calls no LLM.
 """
 
 from agent import task_manager
+from tests.todo.map_helpers import close_by_credit, one_row_spec
 from tools.todo_tool import TodoStore
 
 PLAN_REF = "/plans/three-item-plan/plan.md"
@@ -22,7 +23,13 @@ TERMINAL_STATUSES = frozenset({"completed", "cancelled"})
 def _seed_plan(store: TodoStore) -> None:
     store.write(
         [
-            {"id": item_id, "content": content, "status": "pending", "plan": PLAN_REF}
+            {
+                "id": item_id,
+                "content": content,
+                "status": "pending",
+                "plan": PLAN_REF,
+                "spec": one_row_spec(f"item-{item_id}.md"),
+            }
             for item_id, content in PLAN_ITEMS
         ]
     )
@@ -43,8 +50,7 @@ def test_three_item_plan_reaches_all_terminal() -> None:
 
     for item_id, _content in PLAN_ITEMS:
         assert store.transition("begin", item_id)["ok"] is True
-        store.mark_work()
-        assert store.transition("complete", item_id)["ok"] is True
+        close_by_credit(store)
 
     statuses = _statuses(store)
     assert all(status in TERMINAL_STATUSES for status in statuses.values()), statuses
@@ -56,8 +62,7 @@ def test_complete_promotes_the_next_sibling() -> None:
     store = TodoStore()
     _seed_plan(store)
     store.transition("begin", "1")
-    store.mark_work()
-    store.transition("complete", "1")
+    close_by_credit(store)
     assert _statuses(store)["2"] == "in_progress"
 
 
@@ -67,6 +72,5 @@ def test_plan_is_complete_reports_when_all_terminal() -> None:
     assert task_manager.plan_is_complete(store, PLAN_REF) is False
     for item_id, _content in PLAN_ITEMS:
         store.transition("begin", item_id)
-        store.mark_work()
-        store.transition("complete", item_id)
+        close_by_credit(store)
     assert task_manager.plan_is_complete(store, PLAN_REF) is True

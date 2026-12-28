@@ -7,6 +7,7 @@ refusal.
 """
 
 from agent.task_manager import _emit_pending_notices
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
 from tools.todo_tool import TodoStore
 
 
@@ -19,12 +20,11 @@ def _store_with(items):
 def _store_with_two_notices():
     """One start and one completion, in queue order."""
     store = _store_with([
-        {"id": "1", "content": "one", "status": "pending"},
-        {"id": "2", "content": "two", "status": "pending"},
+        {"id": "1", "content": "one", "status": "pending", "spec": one_row_spec("one.md")},
+        {"id": "2", "content": "two", "status": "pending", "spec": one_row_spec("two.md")},
     ])
     store.transition("begin", "1")
-    store.mark_work()
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     return store
 
 
