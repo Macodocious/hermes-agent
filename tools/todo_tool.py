@@ -16,7 +16,6 @@ Design:
 
 import json
 import logging
-import os
 import re
 import threading
 from datetime import datetime, timezone
@@ -80,52 +79,7 @@ TASK_REF_CONTENT_MAX_CHARS = 60
 # backticked path is the file a task's work must touch. Read from the document
 # on every check — a task edited mid-run governs immediately.
 IMPLEMENTATION_MAP_HEADING = "## Implementation Map"
-IMPLEMENTATION_MAP_LOCATION_COLUMN = "Location"
 IMPLEMENTATION_MAP_UNIT_COLUMN = "Unit"
-
-
-def implementation_map_locations(spec_path: str) -> Optional[List[str]]:
-    """The file locations a specification document's Implementation Map names.
-
-    The document is read from disk on every call, never cached on the row.
-    Returns None when there is no specification path, the file cannot be read,
-    or the document carries no Implementation Map table — the caller then keeps
-    the pre-map credit rule.
-    """
-    if not spec_path:
-        return None
-    try:
-        with open(spec_path, "r", encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
-        return None
-    inside = False
-    column: Optional[int] = None
-    locations: List[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped == IMPLEMENTATION_MAP_HEADING:
-            inside, column = True, None
-            continue
-        if not inside:
-            continue
-        if stripped.startswith("## "):
-            break
-        if not stripped.startswith("|"):
-            continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if column is None:
-            if IMPLEMENTATION_MAP_LOCATION_COLUMN in cells:
-                column = cells.index(IMPLEMENTATION_MAP_LOCATION_COLUMN)
-            continue
-        if column >= len(cells):
-            continue
-        match = re.search(r"`([^`]+)`", cells[column])
-        if match and match.group(1) not in locations:
-            locations.append(match.group(1))
-    if not locations:
-        return None
-    return locations
 
 
 def implementation_map_rows(spec_path: str) -> Optional[List[str]]:
@@ -562,17 +516,6 @@ class TodoStore:
         # current, beside ``_worked_id`` so no model write can set it, reset at
         # the same tenure boundaries.
         self._work_count = 0
-        # Per-tenure snapshot of the files the current row's Implementation Map
-        # names: path -> [size, mtime_ns], or None for a file that was absent
-        # when the row became current. A change to one of them while the row is
-        # current is what credits the row as worked on.
-        self._map_snapshot: Dict[str, Any] = {}
-        # The crossing seen under the current row: {"path", "owner_id"}.
-        self._crossing: Dict[str, str] = {}
-        # The crossing location already named in a tool result for this
-        # tenure, and whether the turn-end pull-back already fired for it.
-        self._crossing_reported = ""
-        self._pullback_armed = False
         # The last lifecycle line sent to the agent for this tenure, so the
         # same reading is not repeated on every tool result.
         self._lifecycle_line = ""
@@ -1143,7 +1086,7 @@ class TodoStore:
             # performed it: the start line describes this call, not a later
             # one. A resumed task therefore carries a second start line.
             self._start_line_sent_id = str(item["id"])
-            self._open_tenure(item)
+            self._lifecycle_line = ""
             self._record_notice(
                 NOTICE_STARTED,
                 item,
@@ -1197,26 +1140,25 @@ class TodoStore:
         # what spread the completion notices along the work instead of letting
         # a list be ticked off in one batch at the end.
         spec_path = str(item.get("spec") or "")
-        if spec_path:
-            map_rows = implementation_map_rows(spec_path)
-            if not map_rows:
-                return {
-                    "ok": False,
-                    "error": (
-                        f"cannot complete {self._task_ref(item)}: its "
-                        f"Implementation Map has no readable rows"
-                    ),
-                }
-            credited = set(self._rows_done.get(item_id, []))
-            missing = [row for row in map_rows if row not in credited]
-            if missing:
-                return {
-                    "ok": False,
-                    "error": (
-                        f"cannot complete {self._task_ref(item)}: map rows still "
-                        f"uncredited: {', '.join(missing)}"
-                    ),
-                }
+        map_rows = implementation_map_rows(spec_path)
+        if not map_rows:
+            return {
+                "ok": False,
+                "error": (
+                    f"cannot complete {self._task_ref(item)}: its "
+                    f"Implementation Map has no readable rows"
+                ),
+            }
+        credited = set(self._rows_done.get(item_id, []))
+        missing = [row for row in map_rows if row not in credited]
+        if missing:
+            return {
+                "ok": False,
+                "error": (
+                    f"cannot complete {self._task_ref(item)}: map rows still "
+                    f"uncredited: {', '.join(missing)}"
+                ),
+            }
         if self._worked_id != item_id:
             return {
                 "ok": False,
@@ -1240,10 +1182,6 @@ class TodoStore:
         self._worked_id = ""
         self._start_line_sent_id = ""
         self._work_count = 0
-        self._map_snapshot = {}
-        self._crossing = {}
-        self._crossing_reported = ""
-        self._pullback_armed = False
         self._lifecycle_line = ""
         self._promote_successor(item)
         return {"ok": True, "item": item.copy()}
@@ -1273,54 +1211,19 @@ class TodoStore:
             self._worked_id = ""
             self._start_line_sent_id = ""
             self._work_count = 0
-            self._open_tenure(nxt)
+            self._lifecycle_line = ""
 
-    @staticmethod
-    def file_stamp(path: str) -> Optional[List[int]]:
-        """A file's size and modification time now, or None when it is absent."""
-        try:
-            stat = os.stat(path)
-        except (OSError, ValueError):
-            return None
-        return [int(stat.st_size), int(stat.st_mtime_ns)]
-
-    def _location_paths(self, item: Dict[str, Any]) -> Optional[List[str]]:
-        """The locations the row's Implementation Map names, read from its
-        specification document on every call."""
-        return implementation_map_locations(str(item.get("spec") or ""))
-
-    def _open_tenure(self, item: Dict[str, Any]) -> None:
-        """Snapshot the locations the newly current row's map names."""
-        locations = self._location_paths(item)
-        self._map_snapshot = (
-            {path: self.file_stamp(path) for path in locations} if locations else {}
-        )
-        self._crossing = {}
-        self._crossing_reported = ""
-        self._pullback_armed = False
-        self._lifecycle_line = ""
-
-    def _owner_of_location(self, changed_path: str) -> Optional[Dict[str, Any]]:
-        """The row whose Implementation Map names ``changed_path``."""
-        target = os.path.realpath(changed_path)
-        for other in self._items:
-            locations = self._location_paths(other)
-            if not locations:
-                continue
-            if any(os.path.realpath(location) == target for location in locations):
-                return other
-        return None
-
-    def mark_work(self, changed_path: str = "", rows=None) -> bool:
+    def mark_work(self, rows=None, task_id: str = "") -> bool:
         """Record that a non-todo call ran under the current row.
 
         Called by the executor after every tool call. Records nothing when no
-        row is current; the mark is what a close is checked against.
+        row is current; the mark is what a close is checked against, and every
+        call with no picked rows sets it on the current row.
 
         A row of the current task's Implementation Map is credited only from
-        the rows the user picked on an approval prompt. Without a
-        specification document the pre-map rule stands: any non-todo call
-        credits the row. When the map's last row is credited the task
+        the rows the user picked on an approval prompt, and only when the task
+        the pick was built for is still the current row. A map with no readable
+        rows credits nothing. When the map's last row is credited the task
         completes and the next row is promoted.
         """
         with self._lock:
@@ -1330,10 +1233,11 @@ class TodoStore:
             if current is None:
                 return False
             self._work_count += 1
-            spec_path = str(current.get("spec") or "")
-            if not spec_path:
-                self._worked_id = str(current["id"])
+            if task_id and str(task_id) != str(current["id"]):
                 return False
+            if not rows and not task_id:
+                self._worked_id = str(current["id"])
+            spec_path = str(current.get("spec") or "")
             map_rows = implementation_map_rows(spec_path)
             if not map_rows:
                 return False
@@ -1380,46 +1284,19 @@ class TodoStore:
             return self._work_count
 
     def map_progress(self) -> Optional[tuple]:
-        """(changed, total) of the current row's mapped locations, or None."""
+        """(credited, total) map rows of the current row, or None."""
         with self._lock:
             current = next(
                 (i for i in self._items if i["status"] == "in_progress"), None
             )
             if current is None:
                 return None
-            locations = self._location_paths(current)
-            if locations is None:
+            map_rows = implementation_map_rows(str(current.get("spec") or ""))
+            if not map_rows:
                 return None
-            changed = sum(
-                1
-                for path in locations
-                if self.file_stamp(path) != self._map_snapshot.get(path)
-            )
-            return changed, len(locations)
-
-    def take_crossing(self) -> Optional[Dict[str, str]]:
-        """The crossing recorded under the current row, returned once per location."""
-        with self._lock:
-            if not self._crossing:
-                return None
-            key = f"{self._crossing.get('path', '')}|{self._crossing.get('owner_id', '')}"
-            if self._crossing_reported == key:
-                return None
-            self._crossing_reported = key
-            return dict(self._crossing)
-
-    def current_crossing(self) -> Optional[Dict[str, str]]:
-        """The crossing recorded under the current row, without consuming it."""
-        with self._lock:
-            return dict(self._crossing) if self._crossing else None
-
-    def claim_pullback(self) -> bool:
-        """True the first time the turn-end pull-back fires for this tenure."""
-        with self._lock:
-            if self._pullback_armed:
-                return False
-            self._pullback_armed = True
-            return True
+            credited = set(self._rows_done.get(str(current["id"]), []))
+            returned = sum(1 for row in map_rows if row in credited)
+            return returned, len(map_rows)
 
     def send_lifecycle_line(self, text: str) -> bool:
         """True when ``text`` differs from the last line sent for this tenure."""
@@ -1734,10 +1611,6 @@ class TodoStore:
                 "last_close_request": self._last_close_request,
                 "start_line_sent_id": self._start_line_sent_id,
                 "work_count": self._work_count,
-                "map_snapshot": self._map_snapshot,
-                "crossing": self._crossing,
-                "crossing_reported": self._crossing_reported,
-                "pullback_armed": self._pullback_armed,
                 "lifecycle_line": self._lifecycle_line,
             },
             ensure_ascii=False,
@@ -1791,31 +1664,7 @@ class TodoStore:
         # non-integer value is read as zero rather than breaking the reload.
         raw_count = data.get("work_count", 0)
         store._work_count = raw_count if isinstance(raw_count, int) else 0
-        # The map snapshot and the crossing ride beside the marks so a reload
-        # keeps comparing the same tenure's files; a malformed entry is dropped
-        # to absent rather than breaking the reload.
-        snapshot = data.get("map_snapshot")
-        if isinstance(snapshot, dict):
-            store._map_snapshot = {
-                str(path): (
-                    [int(stamp[0]), int(stamp[1])]
-                    if isinstance(stamp, (list, tuple))
-                    and len(stamp) == 2
-                    and all(isinstance(value, int) for value in stamp)
-                    else None
-                )
-                for path, stamp in snapshot.items()
-            }
-        crossing = data.get("crossing")
-        if isinstance(crossing, dict) and crossing.get("owner_id"):
-            store._crossing = {
-                "path": str(crossing.get("path") or ""),
-                "owner_id": str(crossing.get("owner_id") or ""),
-            }
         store._lifecycle_line = str(data.get("lifecycle_line") or "")
-        reported = data.get("crossing_reported", "")
-        store._crossing_reported = reported if isinstance(reported, str) else ""
-        store._pullback_armed = bool(data.get("pullback_armed", False))
 
         # Restore pending lifecycle notices (defensive): only well-formed
         # entries survive, so a replayed store cannot inject a bogus notice.

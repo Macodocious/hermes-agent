@@ -21,10 +21,18 @@ from agent.task_manager import (
 )
 from tools.todo_tool import TodoStore
 
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
 
 def _store(items):
     store = TodoStore()
-    store.write(items)
+    store.write([
+        {
+            **item,
+            "spec": item.get("spec") or one_row_spec(f"{item.get('id', 'row')}.md"),
+        }
+        for item in items
+    ])
     return store
 
 
@@ -133,8 +141,7 @@ class TestPlanCompleteNotice:
         ])
         for item_id in ("1", "2", "3"):
             store.transition("begin", item_id)
-            store.mark_work()
-            store.transition("complete", item_id)
+            store.mark_work(rows=[MAP_ROW])
 
         lines = self._drained_lines(store)
 
@@ -155,8 +162,7 @@ class TestPlanCompleteNotice:
             {"id": "2", "content": "b", "status": "pending", "plan": "p"},
         ])
         store.transition("begin", "1")
-        store.mark_work()
-        store.transition("complete", "1")
+        store.mark_work(rows=[MAP_ROW])
 
         lines = self._drained_lines(store)
 
@@ -204,8 +210,7 @@ class TestPostWriteNoticeEmission:
             {"id": "2", "content": "a", "status": "pending", "plan": "p"},
         ])
         store.transition("begin", "1")
-        store.mark_work()
-        store.transition("complete", "1")  # promotes row 2; its start waits for work
+        store.mark_work(rows=[MAP_ROW])  # promotes row 2; its start waits for work
         store.mark_work()  # row 2's first call
 
         lines = [
@@ -248,8 +253,7 @@ class TestPostWriteNoticeEmission:
             {"id": "2", "content": "next", "status": "pending"},
         ])
         store.transition("begin", "1")
-        store.mark_work()
-        store.transition("complete", "1")
+        store.mark_work(rows=[MAP_ROW])
         sent = []
 
         _emit_pending_notices(self._Agent(store, sent.append))

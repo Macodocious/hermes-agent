@@ -68,13 +68,23 @@ def _mapped_store(tmp_path: Path) -> TodoStore:
 
 
 def _store_with(status: str) -> TodoStore:
+    from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
     store = TodoStore()
-    store.write([{"id": "1", "content": "Build the thing", "status": "pending"}])
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "Build the thing",
+                "status": "pending",
+                "spec": one_row_spec("lifecycle-one.md"),
+            }
+        ]
+    )
     if status != "pending":
         store.transition("begin", "1")
     if status == "completed":
-        store.mark_work()
-        store.transition("complete", "1")
+        store.mark_work(rows=[MAP_ROW])
     return store
 
 
@@ -86,18 +96,24 @@ def test_reminder_fires_once_when_a_startable_task_is_not_current() -> None:
 
 
 def test_no_reminder_once_every_row_is_closed() -> None:
+    from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
     store = TodoStore()
     store.write(
         [
-            {"id": str(index), "content": f"Closed {index}", "status": "pending"}
+            {
+                "id": str(index),
+                "content": f"Closed {index}",
+                "status": "pending",
+                "spec": one_row_spec(f"closed-{index}.md"),
+            }
             for index in range(1, 6)
         ]
         + [{"id": "6", "content": "Dropped", "status": "pending"}]
     )
     for item_id in ("1", "2", "3", "4", "5"):
         store.transition("begin", item_id)
-        store.mark_work()
-        store.transition("complete", item_id)
+        store.mark_work(rows=[MAP_ROW])
     store.transition("cancel", "6", reason="not needed")
 
     agent = _agent(store)
@@ -123,74 +139,39 @@ def test_map_line_reports_progress_and_ships_only_on_change(tmp_path: Path) -> N
     first = tool_result_reminder(agent, "read_file")
     assert first == (
         '[Task lifecycle] Task 1/2 "Build the thing" — 0 of 1 '
-        "Implementation Map locations changed."
+        "Implementation Map rows credited."
     )
     assert tool_result_reminder(agent, "read_file") == ""
 
-    (tmp_path / "one.py").write_text("changed", encoding="utf-8")
-    store.mark_work()
+    store.mark_work(rows=["Unit"])  # credits the row; the task closes and 2 is promoted
     done = tool_result_reminder(agent, "read_file")
-    assert "all 1 Implementation Map locations changed" in done
-    assert "Close it with todo action=complete." in done
+    assert "Task 2/2" in done
+    assert "0 of 1 Implementation Map rows credited." in done
     assert tool_result_reminder(agent, "read_file") == ""
 
 
-def test_crossing_line_names_owner_and_current(tmp_path: Path) -> None:
+def test_a_call_naming_another_tasks_location_names_no_other_task(
+    tmp_path: Path,
+) -> None:
     store = _mapped_store(tmp_path)
     agent = _agent(store)
     store.transition("begin", "1")
     (tmp_path / "two.py").write_text("changed", encoding="utf-8")
-    store.mark_work(str(tmp_path / "two.py"))
+    store.mark_work()
 
     line = tool_result_reminder(agent, "read_file")
 
-    assert "task 2/2" in line
-    assert "Task 1/2 is current" in line
-    assert "todo action=complete" in line
-    assert "todo action=begin" in line
-    # Named once: the next call carries the map line, not the crossing again.
-    assert "That change is in a location" not in tool_result_reminder(agent, "read_file")
-
-
-def test_a_second_crossing_location_is_named(tmp_path: Path) -> None:
-    one, two, three = tmp_path / "one.py", tmp_path / "two.py", tmp_path / "three.py"
-    for path in (one, two, three):
-        path.write_text("a", encoding="utf-8")
-    store = TodoStore()
-    store.write(
-        [
-            {
-                "id": "1",
-                "content": "Build the thing",
-                "status": "pending",
-                "spec": _map_doc(tmp_path, "one", [one]),
-            },
-            {
-                "id": "2",
-                "content": "Second",
-                "status": "pending",
-                "spec": _map_doc(tmp_path, "two", [two]),
-            },
-            {
-                "id": "3",
-                "content": "Third",
-                "status": "pending",
-                "spec": _map_doc(tmp_path, "three", [three]),
-            },
-        ]
+    assert line == (
+        '[Task lifecycle] Task 1/2 "Build the thing" — 0 of 1 '
+        "Implementation Map rows credited."
     )
-    agent = _agent(store)
-    store.transition("begin", "1")
-    two.write_text("changed", encoding="utf-8")
-    store.mark_work(str(two))
-    assert "task 2/3" in tool_result_reminder(agent, "read_file")
-    three.write_text("changed", encoding="utf-8")
-    store.mark_work(str(three))
-    assert "task 3/3" in tool_result_reminder(agent, "read_file")
+    assert "task 2/2" not in line
 
 
 def test_no_map_line_when_the_document_carries_no_map() -> None:
-    store = _store_with("in_progress")
+    store = TodoStore()
+    store.write([{"id": "1", "content": "Build the thing", "status": "pending"}])
+    store.transition("begin", "1")
 
     assert tool_result_reminder(_agent(store), "read_file") == ""
 
@@ -201,9 +182,7 @@ def test_map_line_resets_for_a_task_promoted_in_the_same_turn(tmp_path: Path) ->
     store.transition("begin", "1")
     assert "Task 1/2" in tool_result_reminder(agent, "read_file")
 
-    (tmp_path / "one.py").write_text("changed", encoding="utf-8")
-    store.mark_work()
-    store.transition("complete", "1")
+    store.mark_work(rows=["Unit"])  # closes task 1 and promotes task 2
 
     line = tool_result_reminder(agent, "read_file")
     assert "Task 2/2" in line

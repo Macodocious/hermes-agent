@@ -93,11 +93,21 @@ def _tool_results(result: dict) -> list:
 
 
 def _completed_store() -> TodoStore:
+    from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
     store = TodoStore()
-    store.write([{"id": "1", "content": "Old task", "status": "pending"}])
+    store.write(
+        [
+            {
+                "id": "1",
+                "content": "Old task",
+                "status": "pending",
+                "spec": one_row_spec("old-task.md"),
+            }
+        ]
+    )
     store.transition("begin", "1")
-    store.mark_work()
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     return store
 
 

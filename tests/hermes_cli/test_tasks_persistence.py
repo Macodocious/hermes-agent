@@ -366,14 +366,20 @@ class TestMergeTodoStores:
         """The merge reconciles items; it must not destroy the transitions the
         turn produced, or the turn-end drain finds nothing to emit."""
         from hermes_cli.tasks import _merge_todo_stores
+        from tests.todo.map_helpers import MAP_ROW, one_row_spec
         from tools.todo_tool import TodoStore
 
         memory = TodoStore()
         memory.write([
-            {"id": "1", "content": "task one", "status": "in_progress"},
+            {
+                "id": "1",
+                "content": "task one",
+                "status": "in_progress",
+                "spec": one_row_spec("notice-one.md"),
+            },
             {"id": "2", "content": "task two", "status": "pending"},
         ])
-        memory.transition("complete", "1")
+        memory.mark_work(rows=[MAP_ROW])
         pending = memory.pending_notices()
         assert [n["kind"] for n in pending] == ["completed"]
 
@@ -387,6 +393,7 @@ class TestMergeTodoStores:
         """End-to-end: after a write-through the persisted row still carries
         the pending notices, so the gateway's turn-end drain can emit them."""
         from hermes_cli.tasks import load_todo, persist_todo_store, save_todo
+        from tests.todo.map_helpers import MAP_ROW, one_row_spec
         from tools.todo_tool import TodoStore
 
         persisted = TodoStore()
@@ -396,10 +403,15 @@ class TestMergeTodoStores:
         agent = _StubAgent(session_id="sess-notice-1")
         assert agent._todo_store is not None
         agent._todo_store.write([
-            {"id": "1", "content": "task one", "status": "in_progress"},
+            {
+                "id": "1",
+                "content": "task one",
+                "status": "in_progress",
+                "spec": one_row_spec("drain-one.md"),
+            },
             {"id": "2", "content": "task two", "status": "pending"},
         ])
-        agent._todo_store.transition("complete", "1")
+        agent._todo_store.mark_work(rows=[MAP_ROW])
 
         persist_todo_store(agent)
 

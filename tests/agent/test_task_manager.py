@@ -355,16 +355,23 @@ def test_on_todo_write_writes_completion_mark(tmp_path, monkeypatch) -> None:
 
 def _agent_mid_plan(tasks: int, plan: str = "P") -> SimpleNamespace:
     """One task closed, the next promoted, the completion stamped for the turn."""
+    from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
     store = TodoStore()
     store.write(
         [
-            {"id": str(i + 1), "content": f"Task {i + 1}", "status": "pending", "plan": plan}
+            {
+                "id": str(i + 1),
+                "content": f"Task {i + 1}",
+                "status": "pending",
+                "plan": plan,
+                "spec": one_row_spec(f"plan-task-{i + 1}.md"),
+            }
             for i in range(tasks)
         ]
     )
     store.transition("begin", "1")
-    store.mark_work()
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     agent = _make_agent(store)
     agent._task_lifecycle_action_issued = True
     agent._task_lifecycle_last_action = "complete"

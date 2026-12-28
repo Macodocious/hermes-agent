@@ -10,12 +10,19 @@ import threading
 
 from tools.todo_tool import NOTICE_COMPLETED, NOTICE_STARTED, TodoStore
 
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
+
 
 def _store(*statuses):
     """A store holding one row per status, with the write's notices drained."""
     store = TodoStore()
     store.write([
-        {"id": str(index), "content": f"task {index}", "status": status}
+        {
+            "id": str(index),
+            "content": f"task {index}",
+            "status": status,
+            "spec": one_row_spec(f"task-{index}.md"),
+        }
         for index, status in enumerate(statuses, start=1)
     ])
     store.drain_notices()
@@ -30,8 +37,7 @@ class TestCommitOrdering:
         assert [(n["kind"], n["id"]) for n in store.drain_notices()] == [
             (NOTICE_STARTED, "1"),
         ]
-        store.mark_work()
-        store.transition("complete", "1")
+        store.mark_work(rows=[MAP_ROW])
         assert [(n["kind"], n["id"]) for n in store.drain_notices()] == [
             (NOTICE_COMPLETED, "1"),
         ]

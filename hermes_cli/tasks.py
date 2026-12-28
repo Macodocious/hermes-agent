@@ -192,10 +192,6 @@ def _merge_todo_stores(memory: Any, persisted: Any) -> Any:
     merged._worked_id = memory._worked_id
     merged._last_close_request = memory._last_close_request
     merged._start_line_sent_id = memory._start_line_sent_id
-    merged._map_snapshot = dict(memory._map_snapshot)
-    merged._crossing = dict(memory._crossing)
-    merged._crossing_reported = memory._crossing_reported
-    merged._pullback_armed = memory._pullback_armed
     merged._lifecycle_line = memory._lifecycle_line
     # The credited-row ledger rides the items: a row the gate credited on the
     # persisted store and a row the agent's store already credited must both

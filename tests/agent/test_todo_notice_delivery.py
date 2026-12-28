@@ -8,6 +8,7 @@ failed send leaving the queue intact from that line onward.
 import logging
 
 from agent import task_manager
+from tests.todo.map_helpers import MAP_ROW, one_row_spec
 from tools.todo_tool import TodoStore, format_notice
 
 
@@ -38,8 +39,18 @@ def _two_task_store():
     store = TodoStore()
     store.write(
         [
-            {"id": "1", "content": "First task", "status": "pending"},
-            {"id": "2", "content": "Second task", "status": "pending"},
+            {
+                "id": "1",
+                "content": "First task",
+                "status": "pending",
+                "spec": one_row_spec("first-task.md"),
+            },
+            {
+                "id": "2",
+                "content": "Second task",
+                "status": "pending",
+                "spec": one_row_spec("second-task.md"),
+            },
         ]
     )
     return store
@@ -49,7 +60,6 @@ def test_completion_resolves_before_the_promotion_is_issued():
     """One complete produces two lines; the second waits for the first."""
     store = _two_task_store()
     store.transition("begin", "1")
-    store.mark_work()
     store.drain_notices()
     events = []
 
@@ -57,7 +67,7 @@ def test_completion_resolves_before_the_promotion_is_issued():
         events.append(("issued", line))
         return _Send(events, line)
 
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     store.mark_work()  # the successor's first call records its start line
     task_manager._emit_pending_notices(_agent(store, callback))
 
@@ -71,7 +81,6 @@ def test_a_failed_send_stops_the_drain_and_keeps_the_queue():
     """The failed line and the one behind it stay queued; nothing is skipped."""
     store = _two_task_store()
     store.transition("begin", "1")
-    store.mark_work()
     store.drain_notices()
     issued = []
 
@@ -79,7 +88,7 @@ def test_a_failed_send_stops_the_drain_and_keeps_the_queue():
         issued.append(line)
         return _Send([], line, fail=True)
 
-    store.transition("complete", "1")
+    store.mark_work(rows=[MAP_ROW])
     store.mark_work()
     task_manager._emit_pending_notices(_agent(store, callback))
 
@@ -145,13 +154,18 @@ def test_the_label_is_frozen_at_commit():
     store.write(
         [
             {"id": "1", "content": "First", "status": "completed", "plan": "p.md"},
-            {"id": "2", "content": "Second", "status": "in_progress", "plan": "p.md"},
+            {
+                "id": "2",
+                "content": "Second",
+                "status": "in_progress",
+                "plan": "p.md",
+                "spec": one_row_spec("second.md"),
+            },
             {"id": "3", "content": "Third", "status": "pending", "plan": "p.md"},
         ]
     )
     store.drain_notices()
-    store.mark_work()
-    store.transition("complete", "2")
+    store.mark_work(rows=[MAP_ROW])
     notice = next(n for n in store.pending_notices() if n["kind"] == "completed")
     rendered = format_notice(notice, store)
 
