@@ -205,11 +205,16 @@ def _merge_todo_stores(memory: Any, persisted: Any) -> Any:
         getattr(memory, "_rows_done", {}),
         getattr(persisted, "_rows_done", {}),
     ):
+        if not isinstance(ledger, dict):
+            continue
         for task_id, rows in ledger.items():
+            if not isinstance(rows, list):
+                continue
             credited = merged_rows_done.setdefault(str(task_id), [])
             for row in rows:
-                if row not in credited:
-                    credited.append(row)
+                value = str(row)
+                if value and value not in credited:
+                    credited.append(value)
     merged._rows_done = merged_rows_done
     return merged
 
