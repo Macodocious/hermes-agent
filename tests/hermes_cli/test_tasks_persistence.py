@@ -246,6 +246,23 @@ class TestMergeTodoStores:
 
         assert merged._rows_done == {"1": ["row a", "row b"], "2": ["row c"]}
 
+    def test_malformed_credited_rows_are_ignored(self, hermes_home):
+        """A ledger that is not a dict and a task entry that is not a list
+        must not break the merge, and the valid entries must survive."""
+        from hermes_cli.tasks import _merge_todo_stores
+        from tools.todo_tool import TodoStore
+
+        memory = TodoStore()
+        memory.write([{"id": "1", "content": "task", "status": "in_progress"}])
+        setattr(memory, "_rows_done", ["row a"])
+        persisted = TodoStore()
+        persisted.write([{"id": "1", "content": "task", "status": "in_progress"}])
+        setattr(persisted, "_rows_done", {"1": ["row b"], "2": "row c"})
+
+        merged = _merge_todo_stores(memory, persisted)
+
+        assert merged._rows_done == {"1": ["row b"]}
+
     def test_seeded_references_survive_the_kept_memory_row(self, hermes_home):
         """A plan seed writes the plan and spec references into the stored row
         while the agent's copy predates them. The row the merge keeps must
