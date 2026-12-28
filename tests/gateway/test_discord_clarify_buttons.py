@@ -69,10 +69,13 @@ def _make_interaction(*, user_id="42", display_name="Tester", roles=None,
         defer=AsyncMock(),
     )
     if include_message:
-        embed = MagicMock()
-        embed.color = None
-        embed.set_footer = MagicMock()
-        message = SimpleNamespace(embeds=[embed])
+        message = SimpleNamespace(
+            content=(
+                "❓ **Hermes needs your input**\n\nPick a color"
+                "\n\nPick one below, or click ✏️ Other to type a custom answer."
+            ),
+            embeds=[],
+        )
     else:
         message = None
     return SimpleNamespace(user=user, response=response, message=message)
@@ -219,8 +222,10 @@ class TestClarifyChoiceResolve:
         assert entry.event.is_set()
         # Buttons disabled
         assert all(b.disabled for b in view.children)
-        # Embed updated + edit_message called
+        # Message text carries the answered state sentence + edit_message called
         interaction.response.edit_message.assert_called_once()
+        edit = interaction.response.edit_message.call_args.kwargs
+        assert edit["content"].endswith("\n\nAnswered by Tester: green")
 
     @pytest.mark.asyncio
     async def test_choice_falls_back_to_label_text_when_entry_missing(self):
@@ -322,6 +327,8 @@ class TestClarifyOtherButton:
         assert view.resolved is True
         assert all(b.disabled for b in view.children)
         interaction.response.edit_message.assert_called_once()
+        edit = interaction.response.edit_message.call_args.kwargs
+        assert edit["content"].endswith("\n\nAwaiting typed response from Tester…")
 
     @pytest.mark.asyncio
     async def test_other_unauthorized_user_rejected(self):
@@ -348,13 +355,13 @@ class TestClarifyOtherButton:
 # ===========================================================================
 
 class TestDiscordSendClarify:
-    """Verify send_clarify renders an embed and (optionally) attaches the view."""
+    """Verify send_clarify renders plain text and (optionally) attaches the view."""
 
     def setup_method(self):
         _clear_clarify_state()
 
     @pytest.mark.asyncio
-    async def test_multi_choice_attaches_view(self):
+    async def test_multi_choice_attaches_view_without_embed(self):
         adapter = _make_adapter(allowed_users={"42"})
         channel = MagicMock()
         sent_msg = MagicMock()
@@ -372,14 +379,15 @@ class TestDiscordSendClarify:
 
         assert result.success is True
         assert result.message_id == "123456"
-        # Verify channel.send was called with embed + view kwargs
         channel.send.assert_called_once()
         kwargs = channel.send.call_args.kwargs
-        assert "embed" in kwargs
-        assert "view" in kwargs
+        assert "embed" not in kwargs
         assert isinstance(kwargs["view"], ClarifyChoiceView)
         # 3 choice buttons + 1 Other
         assert len(kwargs["view"].children) == 4
+        assert kwargs["content"].startswith(
+            "❓ **Hermes needs your input**\n\nPick a color"
+        )
 
     @pytest.mark.asyncio
     async def test_open_ended_omits_view(self):
@@ -401,9 +409,44 @@ class TestDiscordSendClarify:
         assert result.success is True
         channel.send.assert_called_once()
         kwargs = channel.send.call_args.kwargs
-        # Open-ended path renders embed but no view (text-capture handles reply)
-        assert "embed" in kwargs
-        assert "view" not in kwargs
+        assert "embed" not in kwargs
+        assert kwargs.get("view") is None
+
+    @pytest.mark.asyncio
+    async def test_long_prompt_splits_into_chunks_with_buttons_on_the_last(self):
+        adapter = _make_adapter(allowed_users={"42"})
+        channel = MagicMock()
+        sent = []
+        for index in range(12):
+            message = MagicMock()
+            message.id = 1000 + index
+            sent.append(message)
+        channel.send = AsyncMock(side_effect=sent)
+        adapter._client.get_channel = MagicMock(return_value=channel)
+
+        question = " ".join(f"word{index}" for index in range(700))
+        result = await adapter.send_clarify(
+            chat_id="9001",
+            question=question,
+            choices=["red", "green"],
+            clarify_id="cidLong",
+            session_key="sk-Long",
+        )
+
+        calls = channel.send.call_args_list
+        assert len(calls) > 1
+        contents = [call.kwargs["content"] for call in calls]
+        assert all(len(content) <= 2000 for content in contents)
+        assert contents[0].startswith("❓ **Hermes needs your input**")
+        assert all("Hermes needs your input" not in content for content in contents[1:])
+        assert contents[-1].endswith(
+            "\n\nPick one below, or click ✏️ Other to type a custom answer."
+        )
+        assert all(call.kwargs.get("view") is None for call in calls[:-1])
+        assert isinstance(calls[-1].kwargs["view"], ClarifyChoiceView)
+        assert "word699" in contents[-1]
+        assert result.success is True
+        assert result.message_id == str(sent[len(calls) - 1].id)
 
     @pytest.mark.asyncio
     async def test_routes_to_thread_when_metadata_thread_id_set(self):

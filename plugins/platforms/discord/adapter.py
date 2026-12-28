@@ -884,6 +884,20 @@ def _read_clarify_view_timeout() -> int:
         return _DISCORD_PROMPT_TIMEOUT_DEFAULT
 
 
+CLARIFY_HEADER = "❓ **Hermes needs your input**"
+CLARIFY_CHOICE_HINT = "\n\nPick one below, or click ✏️ Other to type a custom answer."
+CLARIFY_TEXT_HINT = "\n\nReply in this channel with your answer."
+
+
+def clarify_state_content(content: str, state_text: str) -> str:
+    """Swap a clarify card's closing hint line for its state sentence."""
+    text = str(content or "")
+    for hint in (CLARIFY_CHOICE_HINT, CLARIFY_TEXT_HINT):
+        if text.endswith(hint):
+            return f"{text[: -len(hint)]}\n\n{state_text}"
+    return f"{text}\n\n{state_text}" if text else state_text
+
+
 class DiscordAdapter(BasePlatformAdapter):
     """
     Discord bot adapter.
@@ -6947,7 +6961,7 @@ class DiscordAdapter(BasePlatformAdapter):
         via ``resolve_gateway_clarify(clarify_id, choice_text)``.
 
         Open-ended mode (``choices`` empty/None): renders the question as
-        plain embed text — no buttons. The gateway's text-intercept captures
+        plain text — no buttons. The gateway's text-intercept captures
         the next message in this session and resolves the clarify.
 
         Choice normalisation: ``choices`` may contain bare strings OR dicts
@@ -6969,17 +6983,7 @@ class DiscordAdapter(BasePlatformAdapter):
             if not channel:
                 channel = await self._client.fetch_channel(int(target_id))
 
-            # Discord embed description limit is 4096; trim conservatively.
-            max_desc = 4088
             body = str(question or "").strip()
-            if len(body) > max_desc:
-                body = body[: max_desc - 3] + "..."
-
-            embed = discord.Embed(
-                title="❓ Hermes needs your input",
-                description=body,
-                color=discord.Color.orange(),
-            )
 
             # Normalise choices: LLMs sometimes emit `[{"description": "..."}]`
             # instead of bare strings, which would render as raw Python repr on
@@ -7018,11 +7022,7 @@ class DiscordAdapter(BasePlatformAdapter):
             clean_choices = clean_choices[:24]
 
             if clean_choices:
-                embed.add_field(
-                    name="Choices",
-                    value="Pick one below, or click ✏️ Other to type a custom answer.",
-                    inline=False,
-                )
+                clarify_tail = CLARIFY_CHOICE_HINT
                 view = ClarifyChoiceView(
                     choices=clean_choices,
                     clarify_id=clarify_id,
@@ -7030,25 +7030,30 @@ class DiscordAdapter(BasePlatformAdapter):
                     allowed_role_ids=self._allowed_role_ids,
                 )
             else:
-                embed.add_field(
-                    name="Reply",
-                    value="Reply in this channel with your answer.",
-                    inline=False,
-                )
+                clarify_tail = CLARIFY_TEXT_HINT
                 view = None
 
-            # Mirror the question in plain content — embeds are invisible on
-            # some clients (see send_exec_approval).
-            clarify_tail = (
-                "\n\nPick one below, or click ✏️ Other to type a custom answer."
-                if clean_choices
-                else "\n\nReply in this channel with your answer."
+            budget = (
+                self.MAX_MESSAGE_LENGTH
+                - len(CLARIFY_HEADER)
+                - 2
+                - len(clarify_tail)
             )
-            content = self._self_contained_prompt_content(
-                "❓ **Hermes needs your input**", str(question or "").strip(),
-                tail=clarify_tail,
-            )
-            msg = await channel.send(content=content, embed=embed, view=view) if view else await channel.send(content=content, embed=embed)
+            parts = self.truncate_message(body, budget)
+            if len(parts) == 1:
+                chunks = [f"{CLARIFY_HEADER}\n\n{parts[0]}{clarify_tail}"]
+            else:
+                chunks = (
+                    [f"{CLARIFY_HEADER}\n\n{parts[0]}"]
+                    + parts[1:-1]
+                    + [f"{parts[-1]}{clarify_tail}"]
+                )
+            msg = None
+            for index, chunk in enumerate(chunks):
+                last = index == len(chunks) - 1
+                msg = await channel.send(
+                    content=chunk, view=view if last else None,
+                )
             if view:
                 view._message = msg  # store for on_timeout expiration editing
             return SendResult(success=True, message_id=str(msg.id))
@@ -9078,7 +9083,7 @@ def _define_discord_view_classes() -> None:
 
         Auth gating mirrors ``ExecApprovalView`` — only users/roles in the
         Discord adapter's allowlist may answer. Single-use: after the first
-        valid click all buttons disable and the embed updates to show who
+        valid click all buttons disable and the message text states who
         answered and what they chose.
         """
 
@@ -9192,17 +9197,15 @@ def _define_discord_view_classes() -> None:
             for child in self.children:
                 child.disabled = True
 
-            embed = interaction.message.embeds[0] if (
-                interaction.message and interaction.message.embeds
-            ) else None
-            if embed:
-                user = getattr(interaction, "user", None)
-                display_name = getattr(user, "display_name", "user")
-                embed.color = discord.Color.green()
-                embed.set_footer(text=f"Answered by {display_name}: {choice}")
+            user = getattr(interaction, "user", None)
+            display_name = getattr(user, "display_name", "user")
+            content = clarify_state_content(
+                getattr(interaction.message, "content", ""),
+                f"Answered by {display_name}: {choice}",
+            )
 
             try:
-                await interaction.response.edit_message(embed=embed, view=self)
+                await interaction.response.edit_message(content=content, view=self)
             except Exception:
                 logger.debug(
                     "Discord clarify edit_message failed for %s",
@@ -9272,19 +9275,15 @@ def _define_discord_view_classes() -> None:
             for child in self.children:
                 child.disabled = True
 
-            embed = interaction.message.embeds[0] if (
-                interaction.message and interaction.message.embeds
-            ) else None
-            if embed:
-                user = getattr(interaction, "user", None)
-                display_name = getattr(user, "display_name", "user")
-                embed.color = discord.Color.blue()
-                embed.set_footer(
-                    text=f"Awaiting typed response from {display_name}…",
-                )
+            user = getattr(interaction, "user", None)
+            display_name = getattr(user, "display_name", "user")
+            content = clarify_state_content(
+                getattr(interaction.message, "content", ""),
+                f"Awaiting typed response from {display_name}…",
+            )
 
             try:
-                await interaction.response.edit_message(embed=embed, view=self)
+                await interaction.response.edit_message(content=content, view=self)
             except Exception:
                 try:
                     await interaction.response.defer()
@@ -9299,11 +9298,11 @@ def _define_discord_view_classes() -> None:
             msg = getattr(self, '_message', None)
             if msg:
                 try:
-                    embed = msg.embeds[0] if msg.embeds else None
-                    if embed:
-                        embed.color = discord.Color.greyple()
-                        embed.set_footer(text="⏱ Prompt expired — no action taken")
-                    await msg.edit(embed=embed, view=self)
+                    content = clarify_state_content(
+                        getattr(msg, "content", ""),
+                        "⏱ Prompt expired — no action taken",
+                    )
+                    await msg.edit(content=content, view=self)
                 except Exception:
                     pass
 if DISCORD_AVAILABLE:
