@@ -207,6 +207,12 @@ HERMES_OVERLAYS: Dict[str, HermesOverlay] = {
         base_url_override="https://api.upstage.ai/v1",
         base_url_env_var="UPSTAGE_BASE_URL",
     ),
+    "ai-gateway": HermesOverlay(
+        transport="openai_chat",
+        extra_env_vars=("AI_GATEWAY_API_KEY",),
+        base_url_override="https://ai-gateway.vercel.sh/v1",
+        base_url_env_var="AI_GATEWAY_BASE_URL",
+    ),
     "ollama-cloud": HermesOverlay(
         transport="openai_chat",
         base_url_override="https://ollama.com/v1",
@@ -251,6 +257,12 @@ class ProviderDef:
 ALIASES: Dict[str, str] = {
     # openrouter
     "openai": "openrouter",     # bare "openai" → route through aggregator
+
+    # ai-gateway (Vercel AI Gateway)
+    "vercel": "ai-gateway",
+    "vercel-ai-gateway": "ai-gateway",
+    "ai_gateway": "ai-gateway",
+    "aigateway": "ai-gateway",
 
     # zai
     "glm": "zai",
@@ -386,6 +398,7 @@ _LABEL_OVERRIDES: Dict[str, str] = {
     "xiaomi": "Xiaomi MiMo",
     "gmi": "GMI Cloud",
     "upstage": "Upstage Solar",
+    "ai-gateway": "Vercel AI Gateway",
     "tencent-tokenhub": "Tencent TokenHub",
     "lmstudio": "LM Studio",
     "local": "Local endpoint",
