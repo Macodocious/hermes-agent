@@ -66,6 +66,7 @@ const PROVIDER_GROUPS: { prefix: string; name: string; priority: number }[] = [
   { prefix: "OPENROUTER_", name: "OpenRouter", priority: 12 },
   { prefix: "XIAOMI_", name: "Xiaomi MiMo", priority: 13 },
   { prefix: "UPSTAGE_", name: "Upstage Solar", priority: 14 },
+  { prefix: "AI_GATEWAY_", name: "Vercel AI Gateway", priority: 15 },
 ];
 
 function getProviderGroup(key: string): string {

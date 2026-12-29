@@ -3957,6 +3957,21 @@ OPTIONAL_ENV_VARS = {
         "category": "provider",
         "advanced": True,
     },
+    "AI_GATEWAY_API_KEY": {
+        "description": "Vercel AI Gateway API key",
+        "prompt": "Vercel AI Gateway API Key",
+        "url": "https://vercel.com/docs/ai-gateway/token-pass",
+        "password": True,
+        "category": "provider",
+    },
+    "AI_GATEWAY_BASE_URL": {
+        "description": "Vercel AI Gateway base URL override (default: https://ai-gateway.vercel.sh/v1)",
+        "prompt": "Vercel AI Gateway base URL (leave empty for default)",
+        "url": None,
+        "password": False,
+        "category": "provider",
+        "advanced": True,
+    },
     "AWS_REGION": {
         "description": "AWS region for Bedrock API calls (e.g. us-east-1, eu-central-1)",
         "prompt": "AWS Region",
