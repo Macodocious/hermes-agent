@@ -253,3 +253,41 @@ class TestRealisticStreaming:
         s = StreamingThinkScrubber()
         deltas = ["Hello ", "world ", "how ", "are ", "you?"]
         assert _drive(s, deltas) == "Hello world how are you?"
+
+
+class TestDeepSeekSentinel:
+    """The DeepSeek end-of-thinking sentinel is an opener with no closer."""
+
+    @pytest.mark.parametrize(
+        "sentinel",
+        ["<\uff5cend\u2581of\u2581thinking\uff5c>", "<|end\u2581of\u2581thinking|>"],
+    )
+    def test_sentinel_and_reasoning_are_stripped(self, sentinel: str) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, [f"{sentinel}secret reasoning"]) == ""
+
+    def test_sentinel_split_across_deltas(self) -> None:
+        s = StreamingThinkScrubber()
+        deltas = ["<", "\uff5cend\u2581of\u2581thinking\uff5c>", "secret reasoning"]
+        assert _drive(s, deltas) == ""
+
+    def test_sentinel_with_no_following_text(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["<\uff5cend\u2581of\u2581thinking\uff5c>"]) == ""
+
+    def test_plain_text_unchanged(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["Hello world"]) == "Hello world"
+
+
+class TestStripThinkBlocksSentinel:
+    """strip_think_blocks drops the sentinel and the reasoning after it."""
+
+    @pytest.mark.parametrize(
+        "sentinel",
+        ["<\uff5cend\u2581of\u2581thinking\uff5c>", "<|end\u2581of\u2581thinking|>"],
+    )
+    def test_sentinel_and_reasoning_are_stripped(self, sentinel: str) -> None:
+        from agent.agent_runtime_helpers import strip_think_blocks
+
+        assert strip_think_blocks(None, f"{sentinel}secret reasoning") == ""

@@ -837,6 +837,12 @@ def strip_think_blocks(agent, content: str) -> str:
         content,
         flags=re.DOTALL | re.IGNORECASE,
     )
+    content = re.sub(
+        r'(?:<｜end▁of▁thinking｜>|<\|end▁of▁thinking\|>).*$',
+        '',
+        content,
+        flags=re.DOTALL,
+    )
     # 3. Stray orphan open/close tags that slipped through.
     content = re.sub(
         r'</?(?:think|thinking|reasoning|thought|REASONING_SCRATCHPAD)>\s*',

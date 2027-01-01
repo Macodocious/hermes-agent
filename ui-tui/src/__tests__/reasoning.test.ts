@@ -58,10 +58,20 @@ describe('splitReasoning', () => {
   })
 
   it('detects presence of any supported tag', () => {
-    expect(hasReasoningTag('pre <think>x</think> post')).toBe(true)
+    expect(hasReasoningTag('pre <tink>x</tink> post')).toBe(true)
     expect(hasReasoningTag('pre <reasoning>x</reasoning>')).toBe(true)
     expect(hasReasoningTag('<REASONING_SCRATCHPAD>x</REASONING_SCRATCHPAD>')).toBe(true)
     expect(hasReasoningTag('no tags at all')).toBe(false)
+  })
+
+  it('strips the DeepSeek end-of-thinking sentinel and the reasoning after it', () => {
+    const fullWidth = '<\uFF5Cend\u2581of\u2581thinking\uFF5C>secret reasoning'
+    const asciiPipe = '<|end\u2581of\u2581thinking|>secret reasoning'
+
+    expect(splitReasoning(fullWidth)).toEqual({ reasoning: 'secret reasoning', text: '' })
+    expect(splitReasoning(asciiPipe)).toEqual({ reasoning: 'secret reasoning', text: '' })
+    expect(hasReasoningTag(fullWidth)).toBe(true)
+    expect(hasReasoningTag(asciiPipe)).toBe(true)
   })
 })
 
