@@ -1,4 +1,5 @@
 const TAGS = ['think', 'reasoning', 'thinking', 'thought', 'REASONING_SCRATCHPAD'] as const
+const SENTINEL_TAGS = ['<｜end▁of▁thinking｜>', '<|end▁of▁thinking|>'] as const
 
 export interface SplitReasoning {
   reasoning: string
@@ -38,6 +39,20 @@ export function splitReasoning(input: string): SplitReasoning {
     })
   }
 
+  for (const sentinel of SENTINEL_TAGS) {
+    const idx = text.indexOf(sentinel)
+
+    if (idx !== -1) {
+      const inner = text.slice(idx + sentinel.length).trim()
+
+      if (inner) {
+        reasoning.push(inner)
+      }
+
+      text = text.slice(0, idx)
+    }
+  }
+
   return {
     reasoning: reasoning.join('\n\n').trim(),
     text: text.trim()
@@ -47,6 +62,12 @@ export function splitReasoning(input: string): SplitReasoning {
 export const hasReasoningTag = (input: string) => {
   for (const tag of TAGS) {
     if (input.includes(`<${tag}>`)) {
+      return true
+    }
+  }
+
+  for (const sentinel of SENTINEL_TAGS) {
+    if (input.includes(sentinel)) {
       return true
     }
   }

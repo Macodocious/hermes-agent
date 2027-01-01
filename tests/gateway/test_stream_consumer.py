@@ -1409,6 +1409,22 @@ class TestFilterAndAccumulate:
         c._filter_and_accumulate("Hello world")
         assert c._accumulated == "Hello world"
 
+    def test_deepseek_sentinel_stripped(self):
+        c = _make_consumer()
+        c._filter_and_accumulate("<\uff5cend\u2581of\u2581thinking\uff5c>secret reasoning")
+        assert c._accumulated == ""
+
+    def test_deepseek_sentinel_ascii_pipe_stripped(self):
+        c = _make_consumer()
+        c._filter_and_accumulate("<|end\u2581of\u2581thinking|>secret reasoning")
+        assert c._accumulated == ""
+
+    def test_deepseek_sentinel_split_across_deltas(self):
+        c = _make_consumer()
+        c._filter_and_accumulate("<\uff5cend\u2581of\u2581thinking\uff5c>")
+        c._filter_and_accumulate("secret reasoning")
+        assert c._accumulated == ""
+
     def test_complete_think_block_stripped(self):
         c = _make_consumer()
         c._filter_and_accumulate("<think>internal reasoning</think>Answer here")
